@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"bennypowers.dev/larry/internal/atom"
 	"bennypowers.dev/larry/internal/upstream"
+	"bennypowers.dev/larry/internal/version"
 
 	"github.com/charmbracelet/bubbles/progress"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -144,6 +146,61 @@ type actionTickMsg time.Time
 
 type upstreamMode int
 
+// sortMode is the table ordering. The zero value is the default: packages
+// that need an update sort to the top.
+type sortMode int
+
+const (
+	sortActionable sortMode = iota
+	sortStatus
+	sortNameAsc
+	sortNameDesc
+	sortModes
+)
+
+// label is the footer text for the active sort mode.
+func (s sortMode) label() string {
+	switch s {
+	case sortActionable:
+		return "actionable"
+	case sortStatus:
+		return "status"
+	case sortNameAsc:
+		return "name ↑"
+	case sortNameDesc:
+		return "name ↓"
+	}
+	return "?"
+}
+
+// statusRank orders statuses by how much a human wants to act on them,
+// most urgent first. Ties keep the package name as a stable secondary key.
+func statusRank(s upstream.Status) int {
+	switch s {
+	case upstream.StatusOutdated:
+		return 0
+	case upstream.StatusHasRelease:
+		return 1
+	case upstream.StatusCheckTag:
+		return 2
+	case upstream.StatusDeprecated:
+		return 3
+	case upstream.StatusUnknown:
+		return 4
+	case upstream.StatusNewerTag:
+		return 5
+	case upstream.StatusAhead:
+		return 6
+	case upstream.StatusLive:
+		return 7
+	case upstream.StatusUpToDate:
+		return 8
+	case upstream.StatusManual:
+		return 9
+	}
+	return 10
+}
+
 // actionStep is one checklist entry in the running-action view.
 type actionStep struct {
 	name  string
@@ -175,6 +232,7 @@ type UpstreamModel struct {
 	viewport viewport.Model
 	cursor   int
 	offset   int
+	sortBy   sortMode
 
 	results []upstream.UpstreamResult
 	visible []upstream.UpstreamResult
@@ -402,7 +460,8 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						}
 					}
 					// A bump's outcome is already known; a rescan here only
-					// shuffles the list. The user can press R to rescan.
+					// shuffles the list. The row(s) update in place instead.
+					m.applyBumpResult()
 					return m, nil
 				}
 				return m, m.startFetch()
@@ -532,6 +591,13 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					return m, nil
 				}
+			case 's':
+				if m.mode == modeBrowse && m.state == upstreamResults && len(m.visible) > 0 {
+					m.selectedPkg = m.selectedPackage()
+					m.sortBy = (m.sortBy + 1) % sortModes
+					m.sortVisible()
+				}
+				return m, nil
 			case 'R':
 				if m.mode == modeBrowse && m.state == upstreamResults {
 					m.selectedPkg = m.selectedPackage()
@@ -928,8 +994,77 @@ func (m *UpstreamModel) applyFilter() {
 			}
 		}
 	}
-	m.restoreSelection()
+	m.sortVisible()
 	m.resize()
+}
+
+// sortVisible reorders the table by the active sort mode. The sort is stable,
+// so rows inside one sort group keep their relative (discovery or previous)
+// order and a refresh never shuffles a list that already satisfies the mode.
+func (m *UpstreamModel) sortVisible() {
+	if len(m.visible) <= 1 {
+		m.restoreSelection()
+		return
+	}
+	sort.SliceStable(m.visible, func(i, j int) bool {
+		a, b := m.visible[i], m.visible[j]
+		switch m.sortBy {
+		case sortNameAsc:
+			return a.Package < b.Package
+		case sortNameDesc:
+			return a.Package > b.Package
+		case sortStatus:
+			if ra, rb := statusRank(a.Status), statusRank(b.Status); ra != rb {
+				return ra < rb
+			}
+			return a.Package < b.Package
+		default:
+			return a.Status.IsSignificant() && !b.Status.IsSignificant()
+		}
+	})
+	m.restoreSelection()
+}
+
+// applyBumpResult folds a successful bump into the table in place: the
+// bumped package's current version becomes the new one and its status is
+// recomputed against the known latest, without a rescan that would shuffle
+// the list the user was browsing.
+func (m *UpstreamModel) applyBumpResult() {
+	if m.bumpNew == "" || m.actionPkg == "" {
+		return
+	}
+	m.applyBumpToRow(m.actionPkg, m.bumpNew)
+	if m.showDetail {
+		m.updateDetail()
+	}
+}
+
+// applyBumpToRow updates one package's row in place after a bump.
+func (m *UpstreamModel) applyBumpToRow(pkg, newVer string) {
+	for i := range m.visible {
+		if m.visible[i].Package != pkg {
+			continue
+		}
+		r := &m.visible[i]
+		r.Current = newVer
+		r.Error = ""
+		if r.Latest == "" {
+			// No upstream version to compare against; keep the old status.
+			return
+		}
+		// Compare, never string-equality: a bumped ebuild's version can be
+		// spelled differently from the scanned tag ("1.1" vs "1.1.0") while
+		// being the same release, and that is up to date.
+		switch c := version.Compare(newVer, r.Latest); {
+		case c == 0:
+			r.Status = upstream.StatusUpToDate
+		case c > 0:
+			r.Status = upstream.StatusAhead
+		default:
+			r.Status = upstream.StatusOutdated
+		}
+		return
+	}
 }
 
 // restoreSelection puts the cursor back on the package that survived a
@@ -1690,10 +1825,10 @@ func (m *UpstreamModel) footer() string {
 	if m.mode == modeRunning {
 		return m.theme.FooterStyle().Render("esc: cancel action  q: quit")
 	}
-	short := "↑/↓: move  enter: details  b: bump  p: prepare  t: test  R: refresh  q: quit"
+	short := fmt.Sprintf("↑/↓: move  enter: details  b: bump  p: prepare  t: test  R: refresh  s: sort %s  q: quit", m.sortBy.label())
 	if m.showHelp {
 		short = "↑/↓ or j/k: move  pgup/pgdn or b/f: page  g/G: first/last  enter: details  " +
-			"b: bump  p: prepare  t: test  R: refresh  x: prune older  A: autoprune  ?: help  q: quit"
+			"b: bump  p: prepare  t: test  R: refresh  x: prune older  A: autoprune  s: sort  ?: help  q: quit"
 	}
 	if m.mode == modeConfirm {
 		short = "y: confirm  n/esc: cancel"

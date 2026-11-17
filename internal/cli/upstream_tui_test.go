@@ -867,3 +867,206 @@ func TestUpstreamModel_EscCancelDropsCompletion(t *testing.T) {
 		t.Errorf("ActionErr = %v, want nil after a user-initiated cancel", m.ActionErr())
 	}
 }
+
+// planFor builds the discovery plan that fetch progress messages carry.
+func planFor(results []upstream.UpstreamResult) []upstream.PlanEntry {
+	plan := make([]upstream.PlanEntry, 0, len(results))
+	for _, r := range results {
+		plan = append(plan, upstream.PlanEntry{
+			Package: r.Package, Current: r.Current, Depth: r.Depth,
+			Source: r.Source, Target: r.Target,
+		})
+	}
+	return plan
+}
+
+func assertOrder(t *testing.T, m *UpstreamModel, want []string) {
+	t.Helper()
+	if len(m.visible) != len(want) {
+		t.Fatalf("visible rows = %d, want %d", len(m.visible), len(want))
+	}
+	for i, pkg := range want {
+		if m.visible[i].Package != pkg {
+			t.Errorf("visible[%d] = %q, want %q (order: %v)", i, m.visible[i].Package, pkg,
+				packagesOf(m.visible))
+		}
+	}
+}
+
+func packagesOf(rows []upstream.UpstreamResult) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.Package
+	}
+	return out
+}
+
+func TestUpstreamModel_StartupSortsNeedsUpdateFirst(t *testing.T) {
+	// Production event order: the plan arrives first and pre-fills the list
+	// in discovery order, so a needs-update row buried mid-plan must still
+	// surface at the top when the walk completes.
+	results := []upstream.UpstreamResult{
+		{Package: "app/uptodate", Current: "1.0.0", Latest: "1.0.0", Status: upstream.StatusUpToDate},
+		{Package: "app/outdated", Current: "1.0.0", Latest: "2.0.0", Status: upstream.StatusOutdated},
+		{Package: "app/live", Current: "9999 (live)", Status: upstream.StatusLive},
+		{Package: "app/newer", Current: "3.0.0", Latest: "3.1.0", Status: upstream.StatusNewerTag},
+	}
+	m, _ := newModelForTest(t, true)
+	m.Update(upstreamProgressMsg(upstream.Progress{Total: 4, Plan: planFor(results)}))
+	m.Update(upstreamDoneMsg{Results: results})
+
+	assertOrder(t, m, []string{"app/outdated", "app/newer", "app/uptodate", "app/live"})
+	if got := m.selectedPackage(); got != "app/outdated" {
+		t.Errorf("cursor on %q, want the first actionable row", got)
+	}
+}
+
+func TestUpstreamModel_SortKeyCycles(t *testing.T) {
+	results := []upstream.UpstreamResult{
+		{Package: "app/zeta", Current: "1.0.0", Latest: "1.0.0", Status: upstream.StatusUpToDate},
+		{Package: "app/mid", Current: "1.0.0", Latest: "2.0.0", Status: upstream.StatusOutdated},
+		{Package: "app/alpha", Current: "9999 (live)", Status: upstream.StatusLive},
+	}
+	m, _ := newModelForTest(t, true)
+	m.Update(upstreamDoneMsg{Results: results})
+	assertOrder(t, m, []string{"app/mid", "app/zeta", "app/alpha"}) // actionable first
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	assertOrder(t, m, []string{"app/mid", "app/alpha", "app/zeta"}) // status rank
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	assertOrder(t, m, []string{"app/alpha", "app/mid", "app/zeta"}) // name asc
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	assertOrder(t, m, []string{"app/zeta", "app/mid", "app/alpha"}) // name desc
+
+	// The cursor follows the package across re-sorts.
+	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // app/mid
+	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // app/alpha
+	if got := m.selectedPackage(); got != "app/alpha" {
+		t.Fatalf("cursor on %q, want app/alpha", got)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	assertOrder(t, m, []string{"app/mid", "app/zeta", "app/alpha"}) // back to actionable
+	if got := m.selectedPackage(); got != "app/alpha" {
+		t.Errorf("after re-sort cursor on %q, want app/alpha", got)
+	}
+}
+
+func TestUpstreamModel_SortFooterShowsMode(t *testing.T) {
+	m, _ := newModelForTest(t, true)
+	m.Update(upstreamDoneMsg{Results: sampleResults()})
+	if !strings.Contains(m.View(), "s: sort actionable") {
+		t.Errorf("footer missing default sort mode:\n%s", m.View())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	if !strings.Contains(m.View(), "s: sort status") {
+		t.Errorf("footer missing status sort mode:\n%s", m.View())
+	}
+}
+
+func TestUpstreamModel_RefreshKeepsChosenSort(t *testing.T) {
+	m, _ := newModelForTest(t, true)
+	m.Update(upstreamDoneMsg{Results: []upstream.UpstreamResult{
+		{Package: "app/zeta", Current: "1.0.0", Latest: "1.0.0", Status: upstream.StatusUpToDate},
+		{Package: "app/mid", Current: "1.0.0", Latest: "2.0.0", Status: upstream.StatusOutdated},
+	}})
+	for range 2 { // name ascending
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	}
+	assertOrder(t, m, []string{"app/mid", "app/zeta"})
+
+	// Refresh arrives in a different discovery order; the chosen sort holds.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	m.Update(upstreamDoneMsg{Results: []upstream.UpstreamResult{
+		{Package: "app/zeta", Current: "1.0.0", Latest: "1.0.0", Status: upstream.StatusUpToDate},
+		{Package: "app/mid", Current: "1.0.0", Latest: "2.0.0", Status: upstream.StatusOutdated},
+	}})
+	assertOrder(t, m, []string{"app/mid", "app/zeta"})
+}
+
+func TestUpstreamModel_BumpUpdatesStatusInPlace(t *testing.T) {
+	m := actionModel(t, UpstreamActions{Bump: func(_ context.Context, _ string, onLine func(string), _ func(ActionProgress)) error {
+		onLine("Bumped: dev-util/alpha/alpha-1.1.0.ebuild")
+		onLine("  Old version: 1.0.0")
+		onLine("  New version: 1.1.0")
+		return nil
+	}})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	drainCmd(t, m, cmd)
+
+	if m.state == upstreamFetching {
+		t.Fatal("bump triggered a rescan; the row should update in place")
+	}
+	row := m.visible[m.Selected()]
+	if row.Package != "dev-util/alpha" {
+		t.Fatalf("cursor on %q, want dev-util/alpha", row.Package)
+	}
+	if row.Current != "1.1.0" {
+		t.Errorf("Current = %q, want 1.1.0", row.Current)
+	}
+	if row.Status != upstream.StatusUpToDate {
+		t.Errorf("Status = %v, want UP-TO-DATE", row.Status)
+	}
+	if view := m.View(); !strings.Contains(view, "UP-TO-DATE") {
+		t.Errorf("view does not show the updated status:\n%s", view)
+	}
+	// The other rows are untouched and keep their positions.
+	if got := packagesOf(m.visible); got[1] != "dev-util/broken" || got[2] != "dev-util/dep" {
+		t.Errorf("other rows moved: %v", got)
+	}
+}
+
+func TestUpstreamModel_BumpToOlderVersionStaysOutdated(t *testing.T) {
+	m := actionModel(t, UpstreamActions{Bump: func(_ context.Context, _ string, onLine func(string), _ func(ActionProgress)) error {
+		onLine("  Old version: 1.0.0")
+		onLine("  New version: 1.0.5")
+		return nil
+	}})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	drainCmd(t, m, cmd)
+
+	row := m.visible[m.Selected()]
+	if row.Current != "1.0.5" {
+		t.Errorf("Current = %q, want 1.0.5", row.Current)
+	}
+	if row.Status != upstream.StatusOutdated {
+		t.Errorf("Status = %v, want OUTDATED (1.0.5 < latest 1.1.0)", row.Status)
+	}
+}
+
+func TestUpstreamModel_BumpWithoutVersionLinesLeavesRowAlone(t *testing.T) {
+	m := actionModel(t, UpstreamActions{Bump: func(context.Context, string, func(string), func(ActionProgress)) error {
+		return nil
+	}})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	drainCmd(t, m, cmd)
+
+	row := m.visible[m.Selected()]
+	if row.Current != "1.0.0" || row.Status != upstream.StatusOutdated {
+		t.Errorf("row changed without a reported new version: %q %v", row.Current, row.Status)
+	}
+}
+
+func TestApplyBumpToRow_VersionSpelling(t *testing.T) {
+	m := actionModel(t, UpstreamActions{})
+	m.Update(upstreamDoneMsg{Results: []upstream.UpstreamResult{
+		{Package: "dev-util/alpha", Current: "1.0.0", Latest: "1.1", Status: upstream.StatusOutdated},
+	}})
+
+	m.applyBumpToRow("dev-util/alpha", "1.1.0")
+	if got := m.visible[0].Status; got != upstream.StatusUpToDate {
+		t.Errorf("1.1.0 vs latest 1.1 = %v, want UP-TO-DATE", got)
+	}
+	m.applyBumpToRow("dev-util/alpha", "1.2.0")
+	if got := m.visible[0].Status; got != upstream.StatusAhead {
+		t.Errorf("1.2.0 vs latest 1.1 = %v, want AHEAD", got)
+	}
+	m.applyBumpToRow("dev-util/alpha", "1.0.5")
+	if got := m.visible[0].Status; got != upstream.StatusOutdated {
+		t.Errorf("1.0.5 vs latest 1.1 = %v, want OUTDATED", got)
+	}
+}

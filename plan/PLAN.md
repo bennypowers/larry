@@ -39,6 +39,10 @@ Phase 2 is therefore **parity and correctness**, not new surface area.
 
 ## Next up
 
+Plan 36 (TUI) ✅ done: upstream TUI sorts needs-update rows to the top at startup, a
+successful bump updates the row's status in place (no rescan), and `s` cycles the sort
+mode (actionable → status → name ↑ → name ↓). See `plan/36-PLAN-TUI-SORT-AND-BUMP-STATUS.md`.
+
 Plan 35 (performance) — P2a (regex compile in `extractAtoms`) done 2026-01-01. Full plan
 in `plan/35-PLAN-PERFORMANCE.md`. Highest-impact items: P1 (parallelise upstream checks),
 P8 (share HTTP client), P4 (parallelise prepare --all).
@@ -119,6 +123,7 @@ stated acceptance check. Respect preconditions — the first four unblock the re
 - [ ] `35-PLAN-PERFORMANCE.md` — Performance optimisations: parallelise upstream checks (P1,
   highest impact), parallelise prepare --all (P4), share HTTP clients (P8), compile regexes
   once (P2), reduce ebuild reads (P3), cache variable maps (P5), minor polish (P6–P10)
+- [x] `36-PLAN-TUI-SORT-AND-BUMP-STATUS.md` - Upstream TUI: startup sort (needs-update first), in-place bump status update, `s` sort keybinding cycling actionable/status/name↑/name↓. | upstream TUI |
 
 
 ## Module structure
