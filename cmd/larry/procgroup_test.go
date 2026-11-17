@@ -37,7 +37,7 @@ func TestRunLarryChild_CancelKillsProcessGroup(t *testing.T) {
 	defer cancel()
 
 	done := make(chan error, 1)
-	go func() { done <- runLarryChildFunc(ctx, nil, func(string) {}) }()
+	go func() { done <- runLarryChildFunc(ctx, nil, func(string) {}, nil) }()
 
 	pid := waitForPIDFile(t, pidFile)
 	cancel()

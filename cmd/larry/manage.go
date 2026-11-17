@@ -44,8 +44,14 @@ var manageCmd = cobra.Command{
 
 The selected row supports:
   b  bump the package        p  run prepare        t  run the test pipeline
-  R  refresh the check       enter  show details    ?  full key help
-  q / Esc / Ctrl+C  quit
+  v  toggle multi-select     R  refresh the check  enter  show details
+  ?  full key help           q / Esc / Ctrl+C  quit
+
+Multi-bump: press v on several rows, then b. Every selected package is
+bumped and prepared, then committed in a single commit. Before committing,
+a dialog shows the suggested commit message — edit it inline, in $EDITOR
+(ctrl-e), or accept it (enter). Esc clears the selection; a failed
+multi-bump rolls back the packages that already succeeded.
 
 Mutating actions ask for confirmation. Their output streams into the view,
 and a successful action refreshes the table. Actions run the larry binary as
@@ -82,6 +88,7 @@ func runManage(cmd *cobra.Command, args []string) error {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m := cli.NewUpstreamModel(cli.UpstreamModelOptions{
+		Suspend: nil, // wired below once the tea program exists
 		Context: ctx,
 		Fetch: func(ctx context.Context, progress func(upstream.Progress)) ([]upstream.UpstreamResult, error) {
 			opts := runOpts
@@ -103,12 +110,73 @@ func runManage(cmd *cobra.Command, args []string) error {
 		Animate: true,
 		DryRun:  cfg.DryRun,
 	})
-	_, runErr := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(cmd.OutOrStdout())).Run()
+	// The commit message dialog can hand the terminal to $EDITOR. The program
+	// reads input through a swap reader that parks the read loop while the
+	// editor owns the tty, so keystrokes never split between the two.
+	input := &ttySwapReader{f: os.Stdin}
+	p := tea.NewProgram(m, tea.WithInput(input), tea.WithAltScreen(),
+		tea.WithOutput(cmd.OutOrStdout()))
+	m.SetSuspend(func(f func()) error {
+		input.hold()
+		defer input.release()
+		f()
+		return nil
+	})
+	_, runErr := p.Run()
 	cancel()
 	if runErr != nil {
 		return runErr
 	}
 	return m.Err()
+}
+
+// ttySwapReader is the tea program's input source. While an external editor
+// owns the terminal, hold parks the program's input read loop here (returning
+// 0, nil until released) so the editor's keystrokes are not stolen by the TUI.
+// ttySwapReader is the tea program's input source. It must satisfy bubbletea's
+// term.File (io.ReadWriteCloser + Fd) so the terminal is put in raw mode;
+// a bare io.Reader wrapper silently skips raw mode and the terminal line
+// discipline takes over (echoed keys, no individual keypresses).
+type ttySwapReader struct {
+	mu     sync.Mutex
+	f      *os.File
+	parkCh chan struct{} // non-nil while parked
+}
+
+func (s *ttySwapReader) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	if s.parkCh != nil {
+		ch := s.parkCh
+		s.mu.Unlock()
+		<-ch
+		return 0, nil // nothing happened; the read loop calls Read again
+	}
+	f := s.f
+	s.mu.Unlock()
+	return f.Read(p)
+}
+
+func (s *ttySwapReader) Write(b []byte) (int, error) { return s.f.Write(b) }
+func (s *ttySwapReader) Fd() uintptr                 { return s.f.Fd() }
+
+// Close is a no-op: stdin must outlive the program.
+func (s *ttySwapReader) Close() error { return nil }
+
+func (s *ttySwapReader) hold() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.parkCh == nil {
+		s.parkCh = make(chan struct{})
+	}
+}
+
+func (s *ttySwapReader) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.parkCh != nil {
+		close(s.parkCh)
+		s.parkCh = nil
+	}
 }
 
 // buildUpstreamActions exposes the CLI commands as in-session actions. Each
@@ -145,10 +213,32 @@ func buildUpstreamActions(overlay string, dryRun bool) cli.UpstreamActions {
 		return runLarryChildWithProgress(ctx, args,
 			func(line string) { onLine(redactOverlayPath(line, overlay)) }, onProgress)
 	}
+	bumpMulti := func(ctx context.Context, pkgs []string, onLine func(string),
+		onProgress func(cli.ActionProgress), stdin io.Reader) error {
+		// Same argv shape as childCommandArgs, with every package as its own
+		// argument (the child combines them into one commit). The session's
+		// pipe is the child's stdin: the commit message dialog writes the
+		// final message line to it before the child commits.
+		args := []string{"bump", "--progress", "json", "--overlay", overlay, "--color", "never"}
+		if dryRun {
+			args = append(args, "--dry-run")
+		}
+		args = append(args, pkgs...)
+		return runLarryChildFunc(ctx, args, func(line string) {
+			if progress, ok := parseTestProgress(line); ok {
+				if onProgress != nil {
+					onProgress(progress)
+				}
+				return
+			}
+			onLine(redactOverlayPath(line, overlay))
+		}, stdin)
+	}
 	return cli.UpstreamActions{
-		Bump:    run("bump", true),
-		Prepare: run("prepare", true),
-		Test:    testAction,
+		Bump:      run("bump", true),
+		Prepare:   run("prepare", true),
+		Test:      testAction,
+		BumpMulti: bumpMulti,
 	}
 }
 
@@ -186,7 +276,7 @@ func redactOverlayPath(line, overlay string) string {
 
 // runLarryChild executes larry with args, forwarding stdout and stderr lines.
 func runLarryChild(ctx context.Context, args []string, onLine func(string)) error {
-	return runLarryChildFunc(ctx, args, onLine)
+	return runLarryChildFunc(ctx, args, onLine, nil)
 }
 
 // runLarryChildWithProgress splits structured progress lines out of the child's
@@ -194,6 +284,7 @@ func runLarryChild(ctx context.Context, args []string, onLine func(string)) erro
 func runLarryChildWithProgress(ctx context.Context, args []string,
 	onLine func(string), onProgress func(cli.ActionProgress)) error {
 	return runLarryChildFunc(ctx, args, func(line string) {
+
 		if progress, ok := parseTestProgress(line); ok {
 			if onProgress != nil {
 				onProgress(progress)
@@ -201,7 +292,7 @@ func runLarryChildWithProgress(ctx context.Context, args []string,
 			return
 		}
 		onLine(line)
-	})
+	}, nil)
 }
 
 // parseTestProgress decodes a hidden --progress=json line from the test child.
@@ -232,11 +323,18 @@ func parseTestProgress(line string) (cli.ActionProgress, bool) {
 		if wire.Error != "" {
 			progress.Err = fmt.Errorf("%s", wire.Error)
 		}
+	case progressCommitMessage:
+		progress.CommitMessage = wire.Message
 	}
 	return progress, true
 }
 
-func runLarryChildFunc(ctx context.Context, args []string, onLine func(string)) error {
+// runLarryChildFunc executes larry with args, forwarding stdout and stderr
+// lines through onLine. When stdin is non-nil it becomes the child's stdin
+// (the multi-bump commit message channel); nil leaves the child with no
+// stdin, in which case the child commits with its suggested message.
+func runLarryChildFunc(ctx context.Context, args []string, onLine func(string),
+	stdin io.Reader) error {
 	exe, err := larryExecutable()
 	if err != nil {
 		return fmt.Errorf("resolve larry executable: %w", err)
@@ -248,6 +346,15 @@ func runLarryChildFunc(ctx context.Context, args []string, onLine func(string)) 
 	// Keep stdout and stderr apart. os.Pipe (not io.Pipe) matters: os/exec
 	// does not spawn copy goroutines for *os.File writers, so cmd.Run returns
 	// when the child exits even if a grandchild still holds a pipe fd.
+	var stdinW *os.File
+	if stdin != nil {
+		if f, ok := stdin.(*os.File); ok {
+			cmd.Stdin = f
+			stdinW = f
+		} else {
+			cmd.Stdin = stdin
+		}
+	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("stdout pipe: %w", err)
@@ -311,6 +418,9 @@ func runLarryChildFunc(ctx context.Context, args []string, onLine func(string)) 
 	}
 	_ = stdoutW.Close()
 	_ = stderrW.Close()
+	if stdinW != nil {
+		_ = stdinW.Close()
+	}
 
 	// Wait returns when the child exits, but grandchildren inherit the pipe
 	// write ends. If one outlives the child (an orphaned pkgdev, for example),
