@@ -16,6 +16,18 @@ import (
 	"github.com/go-git/go-git/v5/storage/memory"
 )
 
+// FileStatus aliases the go-git per-path status so callers (for example the
+// bump rollback) can name it without importing go-git themselves.
+type FileStatus = git.FileStatus
+
+// Worktree status codes, re-exported for the same reason.
+const (
+	Untracked  = git.Untracked
+	Modified   = git.Modified
+	Deleted    = git.Deleted
+	Unmodified = git.Unmodified
+)
+
 // Repo wraps a go-git repository.
 type Repo struct {
 	repo *git.Repository
@@ -437,6 +449,117 @@ func (r *Repo) CommitWithDir(msg, dir string) (string, error) {
 		cfgEmail = "larry@localhost"
 	}
 
+	h, err := w.Commit(msg, &git.CommitOptions{
+		Author: &object.Signature{
+			Name:  cfgName,
+			Email: cfgEmail,
+			When:  time.Now(),
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	return h.String(), nil
+}
+
+// RootPath returns the absolute path of the repository worktree root.
+func (r *Repo) RootPath() string {
+	w, err := r.Worktree()
+	if err != nil {
+		return ""
+	}
+	return w.Filesystem.Root()
+}
+
+// Status returns a snapshot of the worktree status, keyed by repo-relative
+// path. It is the "before" half of a rollback: compare it with a later
+// Status to find out what a pipeline changed.
+func (r *Repo) Status() (map[string]git.FileStatus, error) {
+	w, err := r.Worktree()
+	if err != nil {
+		return nil, err
+	}
+	st, err := w.Status()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]git.FileStatus, len(st))
+	for path, s := range st {
+		out[path] = *s
+	}
+	return out, nil
+}
+
+// CheckoutPath restores one tracked path from HEAD, discarding working-tree
+// changes to it. go-git has no per-path checkout, so the blob is fetched from
+// the HEAD commit and written back.
+func (r *Repo) CheckoutPath(path string) error {
+	head, err := r.repo.Head()
+	if err != nil {
+		return err
+	}
+	commit, err := r.repo.CommitObject(head.Hash())
+	if err != nil {
+		return err
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		return err
+	}
+	file, err := tree.File(path)
+	if err != nil {
+		return fmt.Errorf("checkout %s: %w", path, err)
+	}
+	content, err := file.Contents()
+	if err != nil {
+		return err
+	}
+	perm, err := file.Mode.ToOSFileMode()
+	if err != nil {
+		perm = 0644
+	}
+	w, err := r.Worktree()
+	if err != nil {
+		return err
+	}
+	abs := filepath.Join(w.Filesystem.Root(), path)
+	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(abs, []byte(content), perm)
+}
+
+// CommitWithDirs stages the changes in each given directory (repo-relative,
+// "./" style accepted) and creates one commit covering all of them. This is
+// the combined-commit path for multi-package bumps.
+func (r *Repo) CommitWithDirs(msg string, dirs ...string) (string, error) {
+	if len(dirs) == 0 {
+		return r.Commit(msg)
+	}
+	w, err := r.Worktree()
+	if err != nil {
+		return "", err
+	}
+	for _, dir := range dirs {
+		if _, err := w.Add(dir); err != nil {
+			return "", err
+		}
+	}
+	status, err := w.Status()
+	if err != nil {
+		return "", err
+	}
+	if status.IsClean() {
+		return "", fmt.Errorf("nothing to commit (working tree clean)")
+	}
+
+	cfgName, cfgEmail := readGitAuthor(r.repo)
+	if cfgName == "" {
+		cfgName = "larry"
+	}
+	if cfgEmail == "" {
+		cfgEmail = "larry@localhost"
+	}
 	h, err := w.Commit(msg, &git.CommitOptions{
 		Author: &object.Signature{
 			Name:  cfgName,
