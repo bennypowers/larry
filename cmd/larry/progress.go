@@ -40,6 +40,10 @@ const (
 	progressStep  = int(test.ProgressStep)
 	progressDone  = int(test.ProgressDone)
 	progressError = int(test.ProgressError)
+	// progressCommitMessage proposes the combined commit message of a
+	// multi-package bump. The parent may answer with an edited message on the
+	// child's stdin; EOF means the suggestion stands.
+	progressCommitMessage = int(test.ProgressCommitMessage)
 )
 
 const (
@@ -93,6 +97,10 @@ func (e progressEmitter) detail(name string) {
 
 func (e progressEmitter) done() {
 	e.emit(actionProgressWire{Kind: progressDone})
+}
+
+func (e progressEmitter) commitMessage(msg string) {
+	e.emit(actionProgressWire{Kind: progressCommitMessage, Message: msg})
 }
 
 func (e progressEmitter) fail(err error) {

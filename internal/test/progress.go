@@ -8,6 +8,10 @@ const (
 	ProgressStep
 	ProgressDone
 	ProgressError
+	// ProgressCommitMessage carries the suggested commit message of a
+	// multi-package bump before the commit is made; the parent (larry manage)
+	// may reply with an edited message on stdin.
+	ProgressCommitMessage
 )
 
 // StepState is the state of one checklist entry.
@@ -28,7 +32,7 @@ type ProgressEvent struct {
 	Steps   []string  // ProgressStart: ordered checklist entries
 	Step    string    // ProgressStep: which entry changed
 	State   StepState // ProgressStep: its new state
-	Message string    // optional human-readable detail
+	Message string    // optional human-readable detail; ProgressCommitMessage: the suggested message
 	Err     error     // ProgressError
 }
 
