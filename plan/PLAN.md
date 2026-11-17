@@ -39,6 +39,12 @@ Phase 2 is therefore **parity and correctness**, not new surface area.
 
 ## Next up
 
+Plan 37 (TUI) ✅ done: `v` multi-select in the manage TUI — `b` bumps every
+selected package into one combined commit, any failure rolls back the packages
+that already succeeded, and a pre-commit dialog suggests the commit message
+with inline ($EDITOR via ctrl-e) editing. `larry bump pkg1 pkg2 ...` gained
+the same multi-package mode. See `plan/37-PLAN-TUI-MULTI-BUMP.md`.
+
 Plan 36 (TUI) ✅ done: upstream TUI sorts needs-update rows to the top at startup, a
 successful bump updates the row's status in place (no rescan), and `s` cycles the sort
 mode (actionable → status → name ↑ → name ↓). See `plan/36-PLAN-TUI-SORT-AND-BUMP-STATUS.md`.
@@ -124,6 +130,7 @@ stated acceptance check. Respect preconditions — the first four unblock the re
   highest impact), parallelise prepare --all (P4), share HTTP clients (P8), compile regexes
   once (P2), reduce ebuild reads (P3), cache variable maps (P5), minor polish (P6–P10)
 - [x] `36-PLAN-TUI-SORT-AND-BUMP-STATUS.md` - Upstream TUI: startup sort (needs-update first), in-place bump status update, `s` sort keybinding cycling actionable/status/name↑/name↓. | upstream TUI |
+- [x] `37-PLAN-TUI-MULTI-BUMP.md` - TUI `v` multi-select: combined multi-package bump, one commit, rollback on any failure, suggested commit message with edit dialog (textinput + $EDITOR). `larry bump pkg1 pkg2 ...` CLI mode. | 36 |
 
 
 ## Module structure
