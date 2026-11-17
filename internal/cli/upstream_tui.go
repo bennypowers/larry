@@ -2,8 +2,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/progress"
 	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -62,18 +66,30 @@ type ActionProgress struct {
 	Done    bool
 	Failed  bool
 	Err     error
+	// CommitMessage is set by a multi-package bump before it commits: the
+	// suggested combined message. The model opens the edit dialog and the
+	// child waits for the final message on its stdin.
+	CommitMessage string
 }
 
 // TestActionFunc runs the test action with the chosen options.
 type TestActionFunc func(ctx context.Context, pkg string, opts TestOptions,
 	onLine func(string), onProgress func(ActionProgress)) error
 
+// BumpMultiFunc runs a combined multi-package bump. When the child proposes a
+// commit message, the model opens the edit dialog and writes the user's final
+// choice (one line) to stdin; the child commits after reading it. EOF on
+// stdin leaves the child's suggestion in place.
+type BumpMultiFunc func(ctx context.Context, pkgs []string,
+	onLine func(string), onProgress func(ActionProgress), stdin io.Reader) error
+
 // UpstreamActions are the in-session actions available for the selected row.
 // Nil callbacks disable the corresponding key.
 type UpstreamActions struct {
-	Bump    ActionFunc
-	Prepare ActionFunc
-	Test    TestActionFunc
+	Bump      ActionFunc
+	Prepare   ActionFunc
+	Test      TestActionFunc
+	BumpMulti BumpMultiFunc
 }
 
 func (a UpstreamActions) forKind(kind ActionKind) ActionFunc {
@@ -90,6 +106,10 @@ func (a UpstreamActions) forKind(kind ActionKind) ActionFunc {
 func (a UpstreamActions) enabled(kind ActionKind) bool {
 	if kind == ActionTest {
 		return a.Test != nil
+	}
+	if kind == ActionBump && a.BumpMulti != nil && a.Bump == nil {
+		// A multi-capable session can bump even when only BumpMulti is wired.
+		return true
 	}
 	return a.forKind(kind) != nil
 }
@@ -108,6 +128,10 @@ type UpstreamModelOptions struct {
 	Animate bool
 	// DryRun makes prune report intent without deleting ebuilds.
 	DryRun bool
+	// Suspend pauses the TUI's input handling while f runs (the commit
+	// message dialog hands the terminal to $EDITOR). Nil disables the editor;
+	// inline editing still works.
+	Suspend func(func()) error
 }
 
 type upstreamUIState int
@@ -212,7 +236,22 @@ const (
 	modeConfirm
 	modeRunning
 	modeTestOptions
+	// modeCommitMsg shows the multi-bump commit message dialog: edit inline,
+	// open $EDITOR, accept with enter, or cancel with esc.
+	modeCommitMsg
 )
+
+// editorMsg is the result of one $EDITOR round trip in the commit dialog.
+type editorMsg struct {
+	content string
+	err     error
+}
+
+// clearScreenCmd is tea.ClearScreen wrapped as a command: the editor painted
+// over the alt screen, so the next frame must be a full repaint, not a diff.
+func clearScreenCmd() tea.Cmd {
+	return func() tea.Msg { return tea.ClearScreen() }
+}
 
 // UpstreamModel is the Bubble Tea model for `larry upstream --tui`.
 type UpstreamModel struct {
@@ -271,6 +310,17 @@ type UpstreamModel struct {
 	testInput   string
 	testField   int
 
+	// Multi-select: v toggles rows into selection; b with a non-empty
+	// selection bumps every selected package in one combined commit.
+	selection map[string]bool
+	multiBump bool // the running action is a combined multi-bump
+
+	// Commit message dialog state (multi-bump only). commitMsgWriter is the
+	// write end of the pipe wired to the child's stdin; the accepted message
+	// is written there as one line, then the pipe is closed.
+	commitMsgInput  textinput.Model
+	commitMsgWriter io.WriteCloser
+
 	done bool
 	quit bool
 
@@ -282,6 +332,15 @@ type UpstreamModel struct {
 	showDetail    bool
 	showHelp      bool
 	autoprune     bool
+
+	// Per-package bump outcomes parsed from child output, so a multi-bump can
+	// update every row in place without a rescan.
+	bumpPkgName  string
+	bumpNewByPkg map[string]string
+
+	// suspend parks the TUI's input reader while an external editor runs; set
+	// by the command via SetSuspend after the tea program exists.
+	suspend func(func()) error
 
 	checked int
 	total   int
@@ -315,7 +374,7 @@ func NewUpstreamModel(opts UpstreamModelOptions) *UpstreamModel {
 	vp := viewport.New(80, 6)
 	av := viewport.New(80, 10)
 
-	return &UpstreamModel{
+	m := &UpstreamModel{
 		ctx:         ctx,
 		cancel:      opts.Cancel,
 		fetch:       fetch,
@@ -333,9 +392,39 @@ func NewUpstreamModel(opts UpstreamModelOptions) *UpstreamModel {
 		actions:     opts.Actions,
 		mode:        modeBrowse,
 		testOptions: TestOptions{Mode: "compile"},
+		selection:   map[string]bool{},
 		width:       80,
 		height:      24,
 	}
+	if opts.Suspend != nil {
+		m.suspend = opts.Suspend
+	}
+	m.commitMsgInput = newCommitInput(theme)
+	return m
+}
+
+// editorName resolves $EDITOR, falling back to $VISUAL and vi.
+func editorName() string {
+	if e := os.Getenv("EDITOR"); e != "" {
+		return e
+	}
+	if v := os.Getenv("VISUAL"); v != "" {
+		return v
+	}
+	return "vi"
+}
+
+// newCommitInput builds the commit message editor line.
+func newCommitInput(theme *Theme) textinput.Model {
+	ti := textinput.New()
+	ti.CharLimit = 500
+	ti.Prompt = ""
+	ti.Cursor.Style = theme.Renderer.NewStyle()
+	if theme.Color {
+		ti.TextStyle = theme.Renderer.NewStyle().Foreground(lipgloss.Color("252"))
+		ti.Cursor.Style = theme.Renderer.NewStyle().Foreground(lipgloss.Color("208"))
+	}
+	return ti
 }
 
 // Init implements tea.Model.
@@ -356,6 +445,8 @@ func (m *UpstreamModel) startFetch() tea.Cmd {
 	m.widthsCache = nil
 	m.progressCh = make(chan upstream.Progress, 128)
 	m.mode = modeBrowse
+	m.selection = map[string]bool{}
+	m.commitMsgWriter = nil
 	return tea.Batch(m.spinner.Tick, m.waitForProgress(m.progressCh), m.fetchCmd())
 }
 
@@ -450,9 +541,10 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if ev.done {
 			m.actionErr = ev.err
 			m.mode = modeBrowse
+			m.commitMsgWriter = nil
 			if ev.err == nil {
 				if m.pending == ActionBump {
-					if m.autoprune && !m.dryRun {
+					if !m.multiBump && m.autoprune && !m.dryRun {
 						if removed, err := m.pruneOlder(m.actionPkg); err == nil {
 							for _, name := range removed {
 								m.appendActionLine("autopruned " + name)
@@ -469,6 +561,13 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if ev.progress != nil {
+			// A multi-bump proposes its combined commit message before
+			// committing; open the dialog and wait for the user's choice.
+			if ev.progress.CommitMessage != "" && m.mode == modeRunning {
+				m.commitMsgInput.SetValue(ev.progress.CommitMessage)
+				m.mode = modeCommitMsg
+				return m, m.waitAction(m.actionCh)
+			}
 			m.applyActionProgress(*ev.progress)
 			return m, m.waitAction(m.actionCh)
 		}
@@ -500,9 +599,24 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state = upstreamResults
 		return m, nil
 
+	case editorMsg:
+		if m.mode != modeCommitMsg {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.actionError = "editor: " + msg.err.Error()
+			return m, clearScreenCmd()
+		}
+		m.commitMsgInput.SetValue(strings.TrimSuffix(msg.content, "\n"))
+		// The editor painted over the alt screen; force a full redraw.
+		return m, clearScreenCmd()
+
 	case tea.KeyMsg:
 		if m.mode == modeTestOptions {
 			return m.updateTestOptions(msg)
+		}
+		if m.mode == modeCommitMsg {
+			return m.updateCommitMsg(msg)
 		}
 		switch msg.Type {
 		case tea.KeyCtrlC:
@@ -521,6 +635,15 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// not a failure the user needs to see after pressing esc.
 				m.actionSeq++
 				m.mode = modeBrowse
+				return m, nil
+			}
+			// In normal mode esc first exits the multi-select; a second esc
+			// (with nothing selected) quits.
+			if m.mode == modeBrowse && len(m.selection) > 0 {
+				m.selection = map[string]bool{}
+				if m.showDetail {
+					m.updateDetail()
+				}
 				return m, nil
 			}
 			m.quitWithCancel()
@@ -591,7 +714,20 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					return m, nil
 				}
-			case 's':
+			case 'v':
+				if m.mode == modeBrowse && m.state == upstreamResults && len(m.visible) > 0 {
+					pkg := m.selectedPackage()
+					if m.selection[pkg] {
+						delete(m.selection, pkg)
+					} else {
+						m.selection[pkg] = true
+					}
+					if m.showDetail {
+						m.updateDetail()
+					}
+				}
+				return m, nil
+					case 's':
 				if m.mode == modeBrowse && m.state == upstreamResults && len(m.visible) > 0 {
 					m.selectedPkg = m.selectedPackage()
 					m.sortBy = (m.sortBy + 1) % sortModes
@@ -708,6 +844,99 @@ func (m *UpstreamModel) commitTestInput() {
 	}
 }
 
+// updateCommitMsg handles the multi-bump commit message dialog: type to edit
+// inline, ctrl-e for $EDITOR, enter to commit, esc to cancel.
+func (m *UpstreamModel) updateCommitMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyCtrlC:
+		m.cancelCommitMsg()
+		return m, tea.Quit
+	case tea.KeyEsc:
+		m.cancelCommitMsg()
+		return m, nil
+	case tea.KeyEnter:
+		m.sendCommitMessage(strings.TrimSpace(m.commitMsgInput.Value()))
+		m.mode = modeRunning
+		return m, m.waitAction(m.actionCh)
+	case tea.KeyCtrlE:
+		return m, m.editCommitMsg()
+	}
+	m.commitMsgInput, _ = m.commitMsgInput.Update(msg)
+	return m, nil
+}
+
+// sendCommitMessage writes the accepted message to the waiting child (one
+// line on its stdin) and closes the pipe so a child that keeps reading sees
+// EOF.
+func (m *UpstreamModel) sendCommitMessage(msg string) {
+	if m.commitMsgWriter == nil {
+		return
+	}
+	w := m.commitMsgWriter
+	m.commitMsgWriter = nil
+	// io.Pipe writes block until the child reads; the normal path does, but
+	// if the child died first the write must not wedge the event loop.
+	go func() {
+		_, _ = fmt.Fprintln(w, msg)
+		_ = w.Close()
+	}()
+}
+
+// cancelCommitMsg aborts the commit: the child is killed after it has bumped
+// and prepared, so the overlay keeps the uncommitted changes.
+func (m *UpstreamModel) cancelCommitMsg() {
+	if m.commitMsgWriter != nil {
+		_ = m.commitMsgWriter.Close()
+		m.commitMsgWriter = nil
+	}
+	if m.actionCancel != nil {
+		m.actionCancel()
+	}
+	// Invalidate the killed run's completion event.
+	m.actionSeq++
+	m.mode = modeBrowse
+	m.selection = map[string]bool{}
+	m.actionErr = errors.New("commit cancelled: changes left uncommitted")
+	m.actionError = "commit cancelled: changes left uncommitted (no commit was made)"
+	m.appendActionLine(m.actionError)
+	m.updateDetail()
+}
+
+// editCommitMsg hands the terminal to $EDITOR with the current draft and
+// returns the edited content. Suspend parks the TUI's input reader while the
+// editor owns the tty.
+func (m *UpstreamModel) editCommitMsg() tea.Cmd {
+	return func() tea.Msg {
+		path := filepath.Join(os.TempDir(), fmt.Sprintf("larry-commit-msg-%d", os.Getpid()))
+		if err := os.WriteFile(path, []byte(m.commitMsgInput.Value()+"\n"), 0600); err != nil {
+			return editorMsg{err: fmt.Errorf("write temp file: %w", err)}
+		}
+		defer func() { _ = os.Remove(path) }()
+		if m.suspend == nil {
+			return editorMsg{err: errors.New("external editor unavailable (no terminal suspend)")}
+		}
+		var runErr error
+		err := m.suspend(func() {
+			c := exec.Command(editorName(), path)
+			c.Stdin = os.Stdin
+			c.Stdout = os.Stdout
+			c.Stderr = os.Stderr
+			runErr = c.Run()
+		})
+		if err != nil || runErr != nil {
+			if runErr != nil {
+				err = runErr
+			}
+			return editorMsg{err: err}
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return editorMsg{err: err}
+		}
+		return editorMsg{content: strings.TrimSuffix(string(content), "\n")}
+	}
+}
+
 func (m *UpstreamModel) quitWithCancel() {
 	m.quit = true
 	if m.actionCancel != nil {
@@ -757,7 +986,15 @@ func (m *UpstreamModel) startAction() tea.Cmd {
 	if m.pending != ActionTest {
 		fn = m.actions.forKind(m.pending)
 	}
-	if (fn == nil && m.pending != ActionTest) || len(m.visible) == 0 {
+	// A non-empty multi-select turns a bump into a combined run: every
+	// selected package is bumped, prepared, and committed together. Decide
+	// before the availability guard: a multi-bump needs no single Bump func.
+	m.multiBump = m.pending == ActionBump && len(m.selection) > 0
+	if m.multiBump && m.actions.BumpMulti == nil {
+		m.multiBump = false
+		m.selection = map[string]bool{}
+	}
+	if (fn == nil && m.pending != ActionTest && !m.multiBump) || len(m.visible) == 0 {
 		m.mode = modeBrowse
 		return nil
 	}
@@ -777,10 +1014,44 @@ func (m *UpstreamModel) startAction() tea.Cmd {
 	m.actionError = ""
 	m.bumpOld = ""
 	m.bumpNew = ""
+	m.bumpPkgName = ""
+	m.bumpNewByPkg = nil
+	m.commitMsgWriter = nil
 	m.actionStart = time.Now()
 	m.lastActivity = m.actionStart
 	m.actionView.SetContent("")
 
+	if m.multiBump {
+		m.actionPkg = strings.Join(m.SelectedPackages(), ", ")
+		return m.startMultiBump()
+	}
+	return m.startSingleAction(fn, testFn, pkg)
+}
+
+// startSingleAction runs one action (bump/prepare/test) for one package.
+func (m *UpstreamModel) startSingleAction(fn ActionFunc, testFn TestActionFunc, pkg string) tea.Cmd {
+	return m.launchAction(fn, testFn, pkg, nil)
+}
+
+// startMultiBump runs the combined bump for every selected package.
+func (m *UpstreamModel) startMultiBump() tea.Cmd {
+	pkgs := m.SelectedPackages()
+	if len(pkgs) == 0 {
+		m.mode = modeBrowse
+		return nil
+	}
+	multiFn := m.actions.BumpMulti
+	return m.launchAction(nil, nil, "", func(line func(string), progress func(ActionProgress),
+		stdin io.Reader) error {
+		return multiFn(m.ctx, pkgs, line, progress, stdin)
+	})
+}
+
+// launchAction wires the child's goroutine: output and progress events flow
+// through the action channel. For multi-bumps the model owns the child's
+// stdin: the dialog writes the final commit message line to it.
+func (m *UpstreamModel) launchAction(fn ActionFunc, testFn TestActionFunc, pkg string,
+	multi func(line func(string), progress func(ActionProgress), stdin io.Reader) error) tea.Cmd {
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.actionCancel = cancel
 	m.actionSeq++
@@ -804,9 +1075,14 @@ func (m *UpstreamModel) startAction() tea.Cmd {
 	go func() {
 		defer close(ch)
 		var err error
-		if m.pending == ActionTest {
+		switch {
+		case multi != nil:
+			stdinR, stdinW := io.Pipe()
+			m.commitMsgWriter = stdinW
+			err = multi(line, progress, stdinR)
+		case m.pending == ActionTest:
 			err = testFn(ctx, pkg, m.testOptions, line, progress)
-		} else {
+		default:
 			err = fn(ctx, pkg, line, progress)
 		}
 		select {
@@ -928,8 +1204,19 @@ func (m *UpstreamModel) appendActionLine(line string) {
 		if m.bumpOld != "" {
 			m.actionDetail = m.bumpOld + " → " + m.bumpNew
 		}
+		// Multi-bump: remember the outcome per package so every row can be
+		// updated in place when the combined run finishes.
+		if m.bumpPkgName != "" {
+			if m.bumpNewByPkg == nil {
+				m.bumpNewByPkg = make(map[string]string)
+			}
+			m.bumpNewByPkg[m.bumpPkgName] = m.bumpNew
+		}
 		return
-	case strings.HasPrefix(trimmed, "Bumped:"), strings.HasPrefix(trimmed, "Package:"):
+	case strings.HasPrefix(trimmed, "Package:"):
+		m.bumpPkgName = strings.TrimSpace(strings.TrimPrefix(trimmed, "Package:"))
+		return
+	case strings.HasPrefix(trimmed, "Bumped:"):
 		// Folded into the pane's structured summary; do not duplicate here.
 		return
 	}
@@ -1030,6 +1317,17 @@ func (m *UpstreamModel) sortVisible() {
 // recomputed against the known latest, without a rescan that would shuffle
 // the list the user was browsing.
 func (m *UpstreamModel) applyBumpResult() {
+	if m.multiBump {
+		for pkg, newVer := range m.bumpNewByPkg {
+			m.applyBumpToRow(pkg, newVer)
+		}
+		m.bumpNewByPkg = nil
+		m.selection = map[string]bool{}
+		if m.showDetail {
+			m.updateDetail()
+		}
+		return
+	}
 	if m.bumpNew == "" || m.actionPkg == "" {
 		return
 	}
@@ -1152,6 +1450,9 @@ func (m *UpstreamModel) listHeight() int {
 	if m.mode == modeConfirm {
 		height--
 	}
+	if m.mode == modeCommitMsg {
+		height -= 2 // commit message label + input line
+	}
 	if height < 1 {
 		height = 1
 	}
@@ -1160,7 +1461,7 @@ func (m *UpstreamModel) listHeight() int {
 
 // paneVisible reports whether the lower pane is on screen.
 func (m *UpstreamModel) paneVisible() bool {
-	return m.mode == modeRunning || m.showDetail ||
+	return m.mode == modeRunning || m.mode == modeCommitMsg || m.showDetail ||
 		len(m.actionLines) > 0 || m.actionErr != nil
 }
 
@@ -1193,8 +1494,12 @@ var upstreamColumnTitles = [5]string{"PACKAGE", "CURRENT", "LATEST", "STATUS", "
 // rowValues returns the plain text of each cell. ANSI is added at render time
 // so column widths are measured on visible text, never on escape sequences.
 func (m *UpstreamModel) rowValues(r upstream.UpstreamResult) [5]string {
+	cell := m.theme.PackageCell(r)
+	if m.selection[r.Package] {
+		cell = "▸ " + cell
+	}
 	return [5]string{
-		m.theme.PackageCell(r),
+		cell,
 		r.Current,
 		r.Latest,
 		r.Status.String(),
@@ -1328,6 +1633,8 @@ func (m *UpstreamModel) renderRow(r upstream.UpstreamResult, selected bool, widt
 		switch {
 		case selected:
 			style = m.theme.TableSelectedCell()
+		case i == 0 && m.selection[r.Package]:
+			style = m.theme.TableMarkedCell()
 		case i == 3 && !pending:
 			style = m.theme.StatusStyle(r.Status)
 		}
@@ -1806,8 +2113,21 @@ func (m *UpstreamModel) resultsView() string {
 		b.WriteString("\n")
 	}
 	if m.mode == modeConfirm {
-		b.WriteString(m.theme.ErrorStyle().Render(
-			fmt.Sprintf("Run %s for %s? (y/N)", m.pending, m.selectedPackage())))
+		text := fmt.Sprintf("Run %s for %s? (y/N)", m.pending, m.selectedPackage())
+		if m.pending == ActionBump && len(m.selection) > 0 {
+			if n := len(m.selection); n == 1 {
+				text = "Run bump for the selected package? (y/N)"
+			} else {
+				text = fmt.Sprintf("Run bump for %d selected packages (one combined commit)? (y/N)", n)
+			}
+		}
+		b.WriteString(m.theme.ErrorStyle().Render(text))
+		b.WriteString("\n")
+	}
+	if m.mode == modeCommitMsg {
+		b.WriteString(m.theme.HeaderStyle().Render("Commit message (one commit for all packages)"))
+		b.WriteString("\n")
+		b.WriteString(m.commitMsgInput.View())
 		b.WriteString("\n")
 	}
 	b.WriteString(m.footer())
@@ -1825,15 +2145,44 @@ func (m *UpstreamModel) footer() string {
 	if m.mode == modeRunning {
 		return m.theme.FooterStyle().Render("esc: cancel action  q: quit")
 	}
+	if m.mode == modeCommitMsg {
+		return m.theme.FooterStyle().Render(fmt.Sprintf(
+			"enter: commit  ^e: edit in %s  esc: cancel (changes stay uncommitted)", editorName()))
+	}
 	short := fmt.Sprintf("↑/↓: move  enter: details  b: bump  p: prepare  t: test  R: refresh  s: sort %s  q: quit", m.sortBy.label())
 	if m.showHelp {
 		short = "↑/↓ or j/k: move  pgup/pgdn or b/f: page  g/G: first/last  enter: details  " +
-			"b: bump  p: prepare  t: test  R: refresh  x: prune older  A: autoprune  s: sort  ?: help  q: quit"
+			"b: bump  v: select for multi-bump  p: prepare  t: test  R: refresh  " +
+			"x: prune older  A: autoprune  s: sort  ?: help  q: quit"
 	}
 	if m.mode == modeConfirm {
 		short = "y: confirm  n/esc: cancel"
 	}
+	if len(m.selection) > 0 {
+		short = fmt.Sprintf("%d selected — b: bump all  v: toggle  esc: clear  │ %s", len(m.selection), short)
+	}
 	return m.theme.FooterStyle().Render(short)
+}
+
+// SetSuspend wires the input-pause hook into the model so the commit message
+// dialog can hand the terminal to $EDITOR. Must be called before Run.
+func (m *UpstreamModel) SetSuspend(f func(func()) error) { m.suspend = f }
+
+// SelectionCount is how many rows are in the multi-select.
+func (m *UpstreamModel) SelectionCount() int { return len(m.selection) }
+
+// SelectedPackages returns the multi-select in table order.
+func (m *UpstreamModel) SelectedPackages() []string {
+	if len(m.selection) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m.selection))
+	for _, r := range m.visible {
+		if m.selection[r.Package] {
+			out = append(out, r.Package)
+		}
+	}
+	return out
 }
 
 // Quitting reports whether the model has requested exit.

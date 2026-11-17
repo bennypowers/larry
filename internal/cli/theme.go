@@ -69,6 +69,15 @@ func (t *Theme) TableCell() lipgloss.Style {
 	return t.Renderer.NewStyle()
 }
 
+// TableMarkedCell styles a cell of a row held in the multi-select (v key).
+func (t *Theme) TableMarkedCell() lipgloss.Style {
+	s := t.Renderer.NewStyle()
+	if t.Color {
+		s = s.Foreground(lipgloss.Color("208")).Bold(true)
+	}
+	return s
+}
+
 // TableSelectedCell styles one cell of the cursor row. Callers pad the cell, so
 // the background spans the whole row without shifting any column.
 func (t *Theme) TableSelectedCell() lipgloss.Style {

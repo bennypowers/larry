@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1051,6 +1053,151 @@ func TestUpstreamModel_BumpWithoutVersionLinesLeavesRowAlone(t *testing.T) {
 	}
 }
 
+func key(t *testing.T, m *UpstreamModel, r rune) {
+	t.Helper()
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+}
+
+func TestUpstreamModel_VTogglesSelection(t *testing.T) {
+	m := actionModel(t, UpstreamActions{})
+	key(t, m, 'v')
+	if m.SelectionCount() != 1 {
+		t.Fatalf("after first v: SelectionCount = %d, want 1", m.SelectionCount())
+	}
+	view := m.View()
+	if !strings.Contains(view, "▸") {
+		t.Errorf("view missing selection marker:\n%s", view)
+	}
+	if !strings.Contains(view, "1 selected") {
+		t.Errorf("footer missing selection count:\n%s", view)
+	}
+	// Move to the next row and select it too.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	key(t, m, 'v')
+	if m.SelectionCount() != 2 {
+		t.Fatalf("after second v: SelectionCount = %d, want 2", m.SelectionCount())
+	}
+	got := m.SelectedPackages()
+	want := []string{"dev-util/alpha", "dev-util/broken"} // actionable rows sort first
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("SelectedPackages = %v, want %v", got, want)
+	}
+	// v again deselects the cursor row.
+	key(t, m, 'v')
+	if m.SelectionCount() != 1 {
+		t.Errorf("after deselect: SelectionCount = %d, want 1", m.SelectionCount())
+	}
+}
+
+func TestUpstreamModel_EscClearsSelectionThenQuits(t *testing.T) {
+	m := actionModel(t, UpstreamActions{})
+	key(t, m, 'v')
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.SelectionCount() != 0 {
+		t.Errorf("esc kept the selection: %d", m.SelectionCount())
+	}
+	if m.Quitting() {
+		t.Error("esc with a selection quit the session")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if !m.Quitting() {
+		t.Error("second esc did not quit")
+	}
+}
+
+// multiBumpFake is a BumpMulti stub: it reports per-package version lines,
+// proposes a commit message, then waits for the final message on stdin.
+func multiBumpFake(t *testing.T, replyCh chan<- string) UpstreamActions {
+	t.Helper()
+	return UpstreamActions{
+		BumpMulti: func(_ context.Context, pkgs []string, onLine func(string),
+			onProgress func(ActionProgress), stdin io.Reader) error {
+			onLine("  Package:     dev-util/alpha")
+			onLine("  Old version: 1.0.0")
+			onLine("  New version: 1.1.0")
+			onLine("  Package:     dev-util/broken")
+			onLine("  Old version: 3.0.0")
+			onLine("  New version: 3.1.0")
+			onProgress(ActionProgress{CommitMessage: "bump: dev-util/alpha 1.0.0 → 1.1.0, dev-util/broken 3.0.0 → 3.1.0"})
+			line, _ := bufio.NewReader(stdin).ReadString('\n')
+			if replyCh != nil {
+				replyCh <- strings.TrimSpace(line)
+			}
+			return nil
+		},
+	}
+}
+
+func TestUpstreamModel_MultiBumpFlow(t *testing.T) {
+	replied := make(chan string, 1)
+	m := actionModel(t, multiBumpFake(t, replied))
+	// Select rows 0 (alpha) and 2 (broken).
+	key(t, m, 'v')
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	key(t, m, 'v')
+	if m.SelectionCount() != 2 {
+		t.Fatalf("SelectionCount = %d, want 2", m.SelectionCount())
+	}
+
+	key(t, m, 'b')
+	view := m.View()
+	if !strings.Contains(view, "Run bump for 2 selected packages") {
+		t.Fatalf("confirm prompt:\n%s", view)
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+
+	// Drive events until the commit message dialog appears.
+	for m.View() == "" || !strings.Contains(m.View(), "Commit message") {
+		msg := cmd()
+		if msg == nil {
+			t.Fatal("action ended before the commit dialog")
+		}
+		if _, batch := msg.(tea.BatchMsg); batch {
+			t.Fatal("batch command in dialog phase")
+		}
+		_, cmd = m.Update(msg)
+	}
+	if !strings.Contains(m.View(), "bump: dev-util/alpha 1.0.0 → 1.1.0") {
+		t.Errorf("dialog missing suggested message:\n%s", m.View())
+	}
+	if !strings.Contains(m.View(), "esc: cancel") {
+		t.Errorf("dialog missing keys:\n%s", m.View())
+	}
+
+	// Accept a custom message.
+	m.commitMsgInput.SetValue("custom: both bumped")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(t, m, cmd)
+
+	select {
+	case got := <-replied:
+		if got != "custom: both bumped" {
+			t.Errorf("child received %q, want the edited message", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("child never received the commit message")
+	}
+	if m.SelectionCount() != 0 {
+		t.Errorf("selection survived a successful multi-bump: %d", m.SelectionCount())
+	}
+	// Both rows update in place without a rescan.
+	byPkg := map[string]upstream.UpstreamResult{}
+	for _, r := range m.visible {
+		byPkg[r.Package] = r
+	}
+	if got := byPkg["dev-util/alpha"]; got.Current != "1.1.0" || got.Status != upstream.StatusUpToDate {
+		t.Errorf("alpha row = %q %v, want 1.1.0 UP-TO-DATE", got.Current, got.Status)
+	}
+	// broken has no known latest, so its status is kept; only the version moves.
+	if got := byPkg["dev-util/broken"]; got.Current != "3.1.0" || got.Status != upstream.StatusUnknown {
+		t.Errorf("broken row = %q %v, want 3.1.0 UNKNOWN (no latest)", got.Current, got.Status)
+	}
+}
+
+// TestApplyBumpToRow_VersionSpelling: a bumped ebuild whose version is
+// spelled differently from the scanned tag is still the same release and
+// must read UP-TO-DATE, not OUTDATED.
 func TestApplyBumpToRow_VersionSpelling(t *testing.T) {
 	m := actionModel(t, UpstreamActions{})
 	m.Update(upstreamDoneMsg{Results: []upstream.UpstreamResult{
@@ -1068,5 +1215,67 @@ func TestApplyBumpToRow_VersionSpelling(t *testing.T) {
 	m.applyBumpToRow("dev-util/alpha", "1.0.5")
 	if got := m.visible[0].Status; got != upstream.StatusOutdated {
 		t.Errorf("1.0.5 vs latest 1.1 = %v, want OUTDATED", got)
+	}
+}
+
+// TestUpstreamModel_MultiBumpDoneSetsUpToDate drives the full combined-bump
+// flow and checks the bumped rows read UP-TO-DATE when the run finishes,
+// even though the ebuild's version spelling differs from the scanned tag.
+func TestUpstreamModel_MultiBumpDoneSetsUpToDate(t *testing.T) {
+	m := actionModel(t, multiBumpFake(t, nil))
+	m.Update(upstreamDoneMsg{Results: []upstream.UpstreamResult{
+		{Package: "dev-util/alpha", Current: "1.0.0", Latest: "1.1", Status: upstream.StatusOutdated},
+		{Package: "dev-util/broken", Current: "3.0.0", Status: upstream.StatusUnknown},
+	}})
+	key(t, m, 'v')
+	key(t, m, 'b')
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	for !strings.Contains(m.View(), "Commit message") {
+		msg := cmd()
+		if msg == nil {
+			t.Fatal("action ended before the commit dialog")
+		}
+		if _, batch := msg.(tea.BatchMsg); batch {
+			t.Fatal("batch command in dialog phase")
+		}
+		_, cmd = m.Update(msg)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // accept the suggestion
+	drainCmd(t, m, cmd)
+
+	for _, r := range m.visible {
+		if r.Package == "dev-util/alpha" && r.Status != upstream.StatusUpToDate {
+			t.Errorf("alpha after Done = %v, want UP-TO-DATE", r.Status)
+		}
+	}
+}
+
+func TestUpstreamModel_CommitMsgEscCancels(t *testing.T) {
+	m := actionModel(t, multiBumpFake(t, nil))
+	key(t, m, 'v')
+	key(t, m, 'b')
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	for !strings.Contains(m.View(), "Commit message") {
+		msg := cmd()
+		if msg == nil {
+			t.Fatal("action ended before the commit dialog")
+		}
+		if _, batch := msg.(tea.BatchMsg); batch {
+			t.Fatal("batch command in dialog phase")
+		}
+		_, cmd = m.Update(msg)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.ActionErr() == nil || !strings.Contains(m.ActionErr().Error(), "commit cancelled") {
+		t.Errorf("ActionErr = %v, want a cancelled commit", m.ActionErr())
+	}
+	if !strings.Contains(m.View(), "uncommitted") {
+		t.Errorf("view missing the uncommitted notice:\n%s", m.View())
+	}
+	if m.SelectionCount() != 0 {
+		t.Errorf("selection survived the cancel: %d", m.SelectionCount())
+	}
+	if m.Quitting() {
+		t.Error("cancelling the commit quit the session")
 	}
 }
