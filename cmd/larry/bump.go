@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"bennypowers.dev/larry/internal/atom"
 	"bennypowers.dev/larry/internal/bump"
@@ -53,8 +55,9 @@ Use the global -n/--dry-run to preview without writing anything.`,
   larry bump dev-python/requests -r
   larry bump dev-python/requests --dry-run
   larry bump --type npm dev-python/requests
-  larry bump /abs/path/to/category/package`,
-	Args: cobra.MaximumNArgs(1),
+  larry bump /abs/path/to/category/package
+  larry bump dev-util/alpha dev-util/beta`,
+	Args: cobra.MinimumNArgs(1),
 }
 
 func init() {
@@ -85,6 +88,11 @@ func runBump(cmd *cobra.Command, args []string) error {
 	overlayRoot, err = cfg.ResolveOverlay(rootFlags.Overlay)
 	if err != nil {
 		return fmt.Errorf("resolving overlay: %w", err)
+	}
+	// Multiple packages are combined into one commit (with rollback on any
+	// failure); a single package keeps the classic flow.
+	if len(args) > 1 {
+		return runBumpMulti(cmd, overlayRoot, args)
 	}
 	if len(args) > 0 {
 		pkgPath = filepath.Join(overlayRoot, args[0])
@@ -242,6 +250,204 @@ func runBump(cmd *cobra.Command, args []string) error {
 	}
 	progress.done()
 	return nil
+}
+
+// runBumpMulti bumps every given package, prepares each new ebuild, and
+// commits all changes in a single commit. If any package fails, the changes
+// of the packages that already succeeded are rolled back and the commit does
+// not happen.
+//
+// When the machine progress channel is active, the suggested commit message is
+// announced first and one line may be read from stdin as the final message;
+// EOF leaves the suggestion in place.
+func runBumpMulti(cmd *cobra.Command, overlayRoot string, args []string) error {
+	if bumpRevision && bumpVersion != "" {
+		return fmt.Errorf("--revision and --version are mutually exclusive")
+	}
+	var mode bump.BumpMode
+	switch {
+	case bumpRevision:
+		mode = bump.BumpModeRevision
+	case bumpVersion != "":
+		mode = bump.BumpModeVersion
+	default:
+		mode = bump.BumpModeAuto
+	}
+	log.Info("Multi-bump: %d packages (%s)", len(args), mode)
+
+	// Resolve each argument to a repo-relative package directory.
+	pkgs := make([]string, 0, len(args))
+	for _, arg := range args {
+		dir := arg
+		if filepath.IsAbs(dir) {
+			rel, err := filepath.Rel(overlayRoot, dir)
+			if err != nil || strings.HasPrefix(rel, "..") {
+				return fmt.Errorf("multi-bump: %s is not inside overlay %s", arg, overlayRoot)
+			}
+			dir = rel
+		}
+		pkgs = append(pkgs, filepath.ToSlash(dir))
+	}
+
+	if cfg.DryRun {
+		for _, pkg := range pkgs {
+			if err := runBumpDryRun(cmd.OutOrStdout(), filepath.Join(overlayRoot, pkg), mode, bumpVersion); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	var reg *provider.ProviderRegistry
+	if mode == bump.BumpModeAuto {
+		reg = provider.NewProviderRegistry()
+		for _, p := range providers.AllProviders() {
+			reg.Register(p)
+		}
+	}
+
+	// Snapshot the worktree before touching anything: rollback compares
+	// against it so the user's own dirt survives.
+	repo, err := git.Open(overlayRoot)
+	if err != nil {
+		return fmt.Errorf("multi-bump: %w", err)
+	}
+	before, err := repo.Status()
+	if err != nil {
+		return fmt.Errorf("multi-bump: worktree status: %w", err)
+	}
+
+	// Resolve GitHub repo for release uploads (non-fatal for non-upload types).
+	var githubRepo string
+	if ghRepo, err := cfg.ResolveGitHubRepo(overlayRoot, cfg.Remote); err == nil {
+		githubRepo = ghRepo
+	} else if err != nil {
+		log.Warn("resolve GitHub repo: %v (uploads may fail)", err)
+	}
+
+	var forceType ebuild.PackageType
+	if bumpForceType != "" {
+		forceType = ebuild.PackageType(bumpForceType)
+	}
+	distdir := cfg.ResolveDistdir(rootFlags.Distdir)
+
+	progress := newProgressEmitter(bumpProgress)
+	var succeeded []string
+	results := make([]*bump.BumpResult, 0, len(pkgs))
+
+	rollback := func(step string, cause error) error {
+		for _, pkg := range succeeded {
+			if rerr := bump.Rollback(repo, before, pkg); rerr != nil {
+				log.Warn("rollback %s: %v", pkg, rerr)
+			} else if !cfg.Quiet {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "rolled back %s\n", pkg)
+			}
+		}
+		if len(succeeded) > 0 {
+			log.Msg("rolled back %d completed package(s) after %s failed",
+				len(succeeded), step)
+		}
+		progress.fail(fmt.Errorf("multi-bump failed at %s: %w", step, cause))
+		return cause
+	}
+
+	for _, pkg := range pkgs {
+		pkgDir := filepath.Join(overlayRoot, pkg)
+		bumpStep := "bump: " + pkg
+		progress.step(bumpStep, stepRunning)
+		result, err := bump.Bump(bump.BumpConfig{
+			Dir:             pkgDir,
+			Mode:            mode,
+			Version:         bumpVersion,
+			ProviderReg:     reg,
+			AllowPrerelease: bumpPrereleases,
+		})
+		if err != nil {
+			return rollback(bumpStep, fmt.Errorf("bump %s: %w", pkg, err))
+		}
+		progress.step(bumpStep, stepDone)
+		results = append(results, result)
+		if !cfg.Quiet {
+			if err := printBumpResult(cmd.OutOrStdout(), result); err != nil {
+				return err
+			}
+		}
+
+		prepStep := "prepare: " + pkg
+		progress.step(prepStep, stepRunning)
+		pcfg := &prepare.PrepareConfig{
+			Distdir:               distdir,
+			Overlay:               overlayRoot,
+			ForceType:             forceType,
+			Quiet:                 cfg.Quiet,
+			CleanupOrphanedAssets: true,
+			CleanupOnFailure:      true,
+			RevisionBump:          mode == bump.BumpModeRevision,
+			Log:                   log,
+			GitHubRepo:            githubRepo,
+			Progress: func(ev prepare.ProgressEvent) {
+				mapPrepareSubstep(progress, ev)
+			},
+		}
+		if !cfg.Quiet {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nPreparing %s...\n", result.NewFile)
+		}
+		progress.detail("prepare: " + filepath.Base(result.NewFile))
+		if err := prepare.PrepareFromFile(result.NewFile, pcfg); err != nil {
+			// The new ebuild is untracked; delete it before the rollback so it
+			// does not linger in a directory rollback already walked.
+			_ = os.Remove(result.NewFile)
+			return rollback(prepStep, fmt.Errorf("prepare %s: %w", pkg, err))
+		}
+		progress.step(prepStep, stepDone)
+		succeeded = append(succeeded, pkg)
+	}
+
+	// All packages bumped and prepared: propose the combined commit message
+	// and let the parent (larry manage) edit it over the progress channel.
+	suggested := bump.SuggestedCommitMessage(results)
+	finalMsg := suggested
+	if progress.enabled && stdinIsPipe() {
+		// The progress channel is only active under a parent (larry manage),
+		// whose stdin is a pipe; never block a terminal user for a reply.
+		progress.commitMessage(suggested)
+		if line, ok := readCommitMessageLine(os.Stdin); ok && strings.TrimSpace(line) != "" {
+			finalMsg = line
+		}
+	}
+
+	progress.step("commit", stepRunning)
+	hash, err := repo.CommitWithDirs(finalMsg, pkgs...)
+	if err != nil {
+		return rollback("commit", fmt.Errorf("commit: %w", err))
+	}
+	progress.step("commit", stepDone)
+	log.Debug("committed %s: %s", hash[:7], finalMsg)
+
+	if !cfg.Quiet {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Done.")
+	}
+	progress.done()
+	return nil
+}
+
+// stdinIsPipe reports whether stdin is not a terminal, i.e. the process is
+// running under a parent that can answer the commit-message proposal.
+func stdinIsPipe() bool {
+	stat, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	return (stat.Mode() & os.ModeCharDevice) == 0
+}
+
+// readCommitMessageLine reads one line from the parent's stdin, the answer
+// to a commitMessage proposal. It returns false on EOF; partial data before
+// EOF is still returned.
+func readCommitMessageLine(r io.Reader) (string, bool) {
+	reader := bufio.NewReader(r)
+	line, err := reader.ReadString('\n')
+	return strings.TrimSpace(line), err == nil
 }
 
 func runBumpDryRun(out io.Writer, dir string, mode bump.BumpMode, version string) error {
