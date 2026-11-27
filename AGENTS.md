@@ -48,6 +48,9 @@ Golden fixtures live in `testdata/`. Never implement before the red test exists.
 
 ## Hard rules
 
+### Docs and tests
+New features should be documented in docs/ and in the man pages. New subcommands should be listed in the README table. README must otherwise remain simple and short.
+
 ### Parse ebuild filenames with the shared helper, never ad hoc
 `-r` revision suffixes are anchored: `-r\d+$`. `strings.LastIndex(name, "-r")` corrupts
 every package whose name contains `-r` (`kornia-rs`, `python-requests`, `foo-runtime`).

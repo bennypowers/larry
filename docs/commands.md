@@ -293,7 +293,7 @@ script in the ebuild's directory. The script runs with a sandboxed environment
 Example reference script: [rpi-kernel-prepare.sh](../docs/examples/rpi-kernel-prepare.sh)
 for `sys-kernel/raspberrypi-kernel` ebuilds.
 
-If a custom script is present, it runs **before** any built-in pipeline.
+If a custom script is present, it runs **instead of** any built-in pipeline.
 The framework automatically regenerates the Manifest after the script succeeds,
 and rolls back the ebuild on any failure.
 
@@ -418,7 +418,7 @@ These flags apply to all subcommands:
 | `-v, --verbose` | 0 | Count: `-v` info, `-vv` debug, `-vvv` trace |
 | `-q, --quiet` | `false` | Suppress informational output (errors still print) |
 | `--color` | auto | Color mode: auto, always, never |
-| `--dry-run` | `false` | Preview bump/import/prepare without changes |
+| `-n, --dry-run` | `false` | Preview bump/import/prepare without changes |
 | `--cache-dir` | | Cache directory |
 | `--distdir` | | Distfile directory |
 | `--overlay` | | Overlay root path |
@@ -432,6 +432,39 @@ SourceHut packages are also batch-resolved in as few API calls as possible
 (one GraphQL query per chunk of GitHub repositories, one per SourceHut user);
 providers without a batch API (PyPI, npm, GitLab, Codeberg) rely on the worker
 pool.
+
+## Configuration
+
+Larry reads global configuration from `$XDG_CONFIG_HOME/larry/config.yaml`
+(falls back to `~/.config/larry/config.yaml`). Use `--config <path>` to point
+at a different file.
+
+```yaml
+color: auto            # auto, always, never
+quiet: false           # suppress informational output
+dry_run: false         # preview bump/import/prepare without changes
+verbose: 0             # 0=results, 1=info, 2=debug, 3=trace
+overlay:               # default overlay path
+distdir:               # distfile directory
+cache_dir:             # version query cache directory
+portage_tmpdir: /tmp/portage-test
+jobs: 0                # upstream check workers (0 = auto-detect)
+github_token:          # GitHub PAT (also exported as GITHUB_TOKEN)
+github_repo:           # upload target for deps tarballs
+remote: origin         # git remote for upstream resolution
+maintainer:
+  name:                # maintainer name for generated ebuilds
+  email:               # maintainer email for generated ebuilds
+```
+
+Precedence: command-line flags > `LARRY_*` environment variables > config
+file > defaults. Every key has a corresponding `LARRY_*` environment variable
+(e.g. `LARRY_DRY_RUN`, `LARRY_OVERLAY`, `LARRY_GITHUB_TOKEN`).
+
+Global settings are per-user and apply to every package. Per-package
+overrides live in `<category>/<package>/.larry/config.yaml` — see the
+[`larry prepare`](#larry-prepare) section and `larry-prepare(1)` for the
+supported keys.
 
 ## Shell Completion
 

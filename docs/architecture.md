@@ -85,7 +85,7 @@
 
 ### 1. No Hardcoded Package Logic
 
-Package-specific logic is implemented as `files/prepare.sh` scripts rather than
+Package-specific logic is implemented as `.larry/prepare.sh` scripts rather than
 hardcoded in Go. This follows the Unix philosophy and prevents unnecessary
 `app-portage/larry` version bumps for package-specific changes.
 

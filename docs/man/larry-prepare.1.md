@@ -46,6 +46,10 @@ of any built-in pipeline. The script receives these environment variables:
 | `LARRY_SANDBOX_WRITE` | Colon-separated write-allowed paths    |
 | `LARRY_SANDBOX_READ`  | Colon-separated read-allowed paths     |
 
+**Working directory:** the ebuild's parent directory
+
+**Dry run:** the script is detected (and reported) but NOT executed.
+
 **Sandbox policy (userspace):**
 
 | Constraint        | Policy                                     |

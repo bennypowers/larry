@@ -3,7 +3,7 @@
 # rpi-kernel — custom prepare script for Raspberry Pi kernel ebuilds.
 #
 # This is a reference implementation for the `larry prepare` escape hatch.
-# Place it at <category>/<package>/files/prepare.sh and make it executable.
+# Place it at <category>/<package>/.larry/prepare.sh and make it executable.
 #
 # Usage:
 #   larry prepare sys-kernel/raspberrypi-kernel/raspberrypi-kernel-6.18.46_p20260824.ebuild
