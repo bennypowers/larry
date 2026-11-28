@@ -7,6 +7,7 @@ larry-test - Run ebuild test phases locally or in a podman container
 ## SYNOPSIS
 
 **larry test** [*options*] [*category/package*]
+**larry test sync** [*--force*]
 
 ## DESCRIPTION
 
@@ -66,10 +67,22 @@ direct ebuild path.
 
 ### Container Mode (`--emerge`)
 
-1. Builds a podman image from the overlay's `Containerfile.larry-test`
-2. Mounts the overlay, `DISTDIR`, and `binpkgs` directory into the container
-3. Passes through GPU devices (`/dev/kfd`, `/dev/dri`, `--group-add video`)
-4. Runs `emerge --verbose --autounmask=y` inside the container
+1. Ensures a podman image built from `Containerfile.larry-test`: the image
+   is rebuilt only when absent or older than 24 h (Gentoo netiquette: sync
+   `::gentoo` at most once a day)
+2. The rebuild syncs `::gentoo` through the host's own repository
+   configuration, so a local git or rsync mirror on the host is used
+   (`GENTOO_SYNC_TYPE` / `GENTOO_SYNC_URI` build args)
+3. Mounts the overlay, `DISTDIR`, and `binpkgs` directory into the container
+4. Passes through GPU devices (`/dev/kfd`, `/dev/dri`, `--group-add video`)
+5. Runs `emerge --verbose --autounmask=y` inside the container
+
+### Image Sync (`larry test sync`)
+
+Updates the container image on demand: absent or older than 24 h → rebuild;
+fresh → no-op ("image larry-test is 3h old — up to date (use --force to
+update now)"). `--force` ignores the 24 h cache. `--image` and `--pretend`
+are inherited from `larry test`.
 
 ## EXAMPLES
 
@@ -90,6 +103,12 @@ direct ebuild path.
 
 **Container mode (via --emerge)**
 : larry test --emerge dev-lisp/foo
+
+**Update the test image on demand**
+: larry test sync
+
+**Force an immediate image update**
+: larry test sync --force
 
 **Direct ebuild path**
 : larry test /var/db/repos/gentoo/foo/foo-1.0.0.ebuild

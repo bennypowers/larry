@@ -17,6 +17,7 @@ CLI tool for managing a Gentoo overlay repository.
 | `larry prepare`  | Download distfiles, generate deps tarballs, upload, manifest |
 | `larry import`   | Import an ebuild from another overlay                        |
 | `larry test`     | Test-build an ebuild locally or in a podman container        |
+| `larry test sync` | Update the test container image (rebuild if older than 24 h) |
 
 ## Installation
 

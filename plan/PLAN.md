@@ -39,6 +39,18 @@ Phase 2 is therefore **parity and correctness**, not new surface area.
 
 ## Next up
 
+Plan 38 (test) ✅ done: `test --emerge` rebuilds the container image when it
+is older than 24 h (netiquette), the image syncs `::gentoo` through the
+host's repo config (local git mirror — stage3 has no git and emerge can't
+run pre-sync, so larry donates the host's git binary in the build
+context), and `larry test sync [--force]` updates the image on demand
+(first subcommand in the CLI; `--image`/`--pretend` now persistent on
+`test`). Containerfile search also accepts the overlay's bare
+`Containerfile`. Verified on the reference workstation: forced rebuild via
+the 10.0.0.5 mirror gained `dev-libs/zmij`; repeat `test sync` is a no-op.
+Only the full `larry test --emerge www-client/ladybird` build remains for
+the human. See `plan/38-PLAN-TEST-EMERGE-IMAGE-UPDATE.md`.
+
 Plan 37 (TUI) ✅ done: `v` multi-select in the manage TUI — `b` bumps every
 selected package into one combined commit, any failure rolls back the packages
 that already succeeded, and a pre-commit dialog suggests the commit message

@@ -23,6 +23,7 @@ var (
 	testImageName     string
 	testUse           string
 	testProgress      string
+	testSyncForce     bool
 )
 
 func init() {
@@ -32,16 +33,17 @@ func init() {
 		"run clean + fetch + unpack + compile phases")
 	testCmd.Flags().BoolVarP(&testMerge, "merge", "m", false,
 		"run clean + fetch + unpack + compile + install phases")
-	testCmd.Flags().BoolVar(&testPretend, "pretend", false,
-		"show what would be done without executing")
 	testCmd.Flags().BoolVarP(&testEmerge, "emerge", "e", false,
 		"run in podman container with GPU passthrough (requires Containerfile.larry-test)")
+	// Persistent (not local) so the 'sync' subcommand inherits them.
+	testCmd.PersistentFlags().BoolVar(&testPretend, "pretend", false,
+		"show what would be done without executing")
+	testCmd.PersistentFlags().StringVar(&testImageName, "image", "",
+		"container image name (default: larry-test)")
 	testCmd.Flags().StringArrayVarP(&testPhases, "phase", "p", nil,
 		"specific phase to run (can be specified multiple times; overrides --compile/--merge)")
 	testCmd.Flags().StringVar(&testPortageTmpdir, "portage-tmpdir", "",
 		"override PORTAGE_TMPDIR for test runs")
-	testCmd.Flags().StringVar(&testImageName, "image", "",
-		"container image name (default: larry-test)")
 	testCmd.Flags().StringVar(&testUse, "use", "",
 		`USE flags for the build, space separated (e.g. --use="cuda rocm"); sets USE in the emerge container`)
 	testCmd.Flags().StringVar(&testProgress, "progress", "",
@@ -52,6 +54,42 @@ func init() {
 	testCmd.FParseErrWhitelist = cobra.FParseErrWhitelist{
 		UnknownFlags: true,
 	}
+
+	testCmd.AddCommand(&testSyncCmd)
+	testSyncCmd.Flags().BoolVar(&testSyncForce, "force", false,
+		"ignore the 24 h freshness check and update the image now")
+}
+
+// testSyncCmd is the first subcommand in the larry CLI (plan 38): an
+// operation on a test-time resource, scoped under the existing verb. It
+// deliberately does NOT inherit the parent's FParseErrWhitelist — unknown
+// flags are a hard error here.
+var testSyncCmd = cobra.Command{
+	Use:   "sync",
+	Short: "Update the test container image if it is absent or older than 24 h",
+	Long: `Ensure the container image used by 'larry test --emerge' is up to date.
+
+The image bakes a snapshot of ::gentoo. It is rebuilt when absent or older
+than 24 hours (Gentoo netiquette: sync at most once a day). The rebuild
+syncs ::gentoo through the host's own repository configuration, so a local
+git or rsync mirror on the host is used when available.
+
+--force ignores the 24 h freshness check and rebuilds immediately.
+--image and --pretend are inherited from 'larry test'.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if cfg.DryRun {
+			return fmt.Errorf("--dry-run is not supported by test sync; use --pretend to preview the build")
+		}
+		overlayDir, err := cfg.ResolveOverlay(rootFlags.Overlay)
+		if err != nil {
+			return fmt.Errorf("resolving overlay: %w", err)
+		}
+		if err := test.SyncImage(test.ResolveImageName(testImageName), overlayDir, testSyncForce, testPretend, nil, testProgressReporter(testProgress)); err != nil {
+			return fmt.Errorf("test image sync failed: %w", err)
+		}
+		return nil
+	},
 }
 
 var testCmd = cobra.Command{
@@ -72,7 +110,11 @@ Phase selection:
 Modes:
   local (default)   runs ebuild <path> <phases...>
   -e, --emerge      runs emerge in a podman container with GPU passthrough
-                    (--image, --use, --portage-tmpdir tune the run)`,
+                    (--image, --use, --portage-tmpdir tune the run)
+
+Subcommands:
+  sync              update the container image if absent or older than 24 h
+                    (see the sync subcommand's own help for details)`,
 	Example: `  larry test dev-lisp/sbcl-unicode-dictionary
   larry test -c dev-lisp/sbcl-unicode-dictionary
   larry test -m dev-lisp/sbcl-unicode-dictionary
@@ -80,7 +122,8 @@ Modes:
   larry test --prepare dev-lisp/foo
   larry test --pretend dev-lisp/foo
   larry test --emerge --use="cuda rocm" dev-lisp/foo
-  larry test /var/db/repos/gentoo/foo/foo-1.0.0.ebuild`,
+  larry test /var/db/repos/gentoo/foo/foo-1.0.0.ebuild
+  larry test sync`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := validateProgressMode(testProgress); err != nil {

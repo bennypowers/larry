@@ -3,10 +3,12 @@ package test
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ---------------------------------------------------------------------------
@@ -35,6 +37,8 @@ func TestContainerArgs_EmergeCommandLine(t *testing.T) {
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
+
+	isolateHostSyncSource(t)
 
 	stub := newRecRunner()
 	stub.fail["podman image exists larry-test"] = os.ErrNotExist
@@ -118,6 +122,8 @@ func TestContainer_AtomForBareCategoryPackage(t *testing.T) {
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
+
+	isolateHostSyncSource(t)
 
 	stub := newRecRunner()
 	stub.fail["podman image exists larry-test"] = os.ErrNotExist
@@ -282,7 +288,7 @@ func TestContainer_PretendSkipsBuild(t *testing.T) {
 // D5 — podman image exists (not sentinel file)
 // ---------------------------------------------------------------------------
 
-func TestContainer_UsesImageExists(t *testing.T) {
+func TestContainer_UsesImageFreshnessCheck(t *testing.T) {
 	tmpDir := t.TempDir()
 	ebuildPath := filepath.Join(tmpDir, "dev-util", "javy", "javy-9.1.0.ebuild")
 	if err := os.MkdirAll(filepath.Dir(ebuildPath), 0755); err != nil {
@@ -306,8 +312,8 @@ func TestContainer_UsesImageExists(t *testing.T) {
 	}
 
 	stub := newRecRunner()
-	// Stub says image exists (nil = present)
-	stub.fail["podman image exists larry-test"] = nil
+	// Stub says the image exists AND is fresh (1 h old) → no rebuild.
+	stub.markImageFresh("larry-test", time.Hour)
 
 	cf := filepath.Join(tmpDir, "Containerfile.larry-test")
 	if err := os.WriteFile(cf, []byte("FROM ubuntu\n"), 0644); err != nil {
@@ -336,10 +342,10 @@ func TestContainer_UsesImageExists(t *testing.T) {
 	if !foundExists {
 		t.Errorf("expected podman image exists call; calls = %v", stub.calls)
 	}
-	// No podman build
+	// No podman build for a fresh image
 	for _, c := range stub.calls {
 		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
-			t.Errorf("unexpected podman build call; calls = %v", stub.calls)
+			t.Errorf("unexpected podman build call for fresh image; calls = %v", stub.calls)
 		}
 	}
 }
@@ -372,6 +378,8 @@ func TestContainer_RebuildsWhenImageAbsentDespiteStaleSentinel(t *testing.T) {
 	if err := os.WriteFile(sentinelFile, []byte("old"), 0644); err != nil {
 		t.Fatal(err)
 	}
+
+	isolateHostSyncSource(t)
 
 	stub := newRecRunner()
 	// Stub says image does NOT exist (error = absent)
@@ -432,6 +440,8 @@ func TestContainer_BuildContextIsOverlay(t *testing.T) {
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
+
+	isolateHostSyncSource(t)
 
 	stub := newRecRunner()
 	stub.fail["podman image exists larry-test"] = os.ErrNotExist
@@ -558,7 +568,7 @@ func TestContainerArgs_NoDistdirPkgdirEnv(t *testing.T) {
 	}
 
 	stub := newRecRunner()
-	stub.fail["podman image exists larry-test"] = nil
+	stub.markImageFresh("larry-test", time.Hour)
 
 	cf := filepath.Join(tmpDir, "Containerfile.larry-test")
 	if err := os.WriteFile(cf, []byte("FROM ubuntu\n"), 0644); err != nil {
@@ -851,12 +861,31 @@ func TestContainer_EbuildNotFound(t *testing.T) {
 
 func TestContainer_BuildImage_ContainerfileMissing(t *testing.T) {
 	stub := newRecRunner()
-	err := buildImage("/nonexistent/Containerfile", "/tmp/overlay", "larry-test", stub)
+	_, err := buildImage("/nonexistent/Containerfile", "/tmp/overlay", "larry-test", stub)
 	if err == nil {
 		t.Fatal("expected error for missing Containerfile")
 	}
 	if !strings.Contains(err.Error(), "Containerfile") {
 		t.Errorf("error = %q, want 'Containerfile' in message", err)
+	}
+	// Plan 38: the stale "larry container init" wording is gone; the message
+	// names the real search paths instead.
+	if strings.Contains(err.Error(), "larry container init") {
+		t.Errorf("error = %q, must not reference the non-existent 'larry container init'", err.Error())
+	}
+	if !strings.Contains(err.Error(), "$LARRY_CONTAINERFILE") {
+		t.Errorf("error = %q, want the real search paths in the hint", err.Error())
+	}
+}
+
+func TestContainer_BuildImage_EmptyContainerfile(t *testing.T) {
+	stub := newRecRunner()
+	_, err := buildImage("", "/tmp/overlay", "larry-test", stub)
+	if err == nil {
+		t.Fatal("expected error when no Containerfile was found anywhere")
+	}
+	if !strings.Contains(err.Error(), "$LARRY_CONTAINERFILE") {
+		t.Errorf("error = %q, want the search paths in the message", err.Error())
 	}
 }
 
@@ -867,10 +896,11 @@ func TestContainer_BuildImage_ContainerfileMissing(t *testing.T) {
 type recRunner struct {
 	calls [][]string
 	fail  map[string]error
+	out   map[string]string
 }
 
 func newRecRunner() *recRunner {
-	return &recRunner{fail: make(map[string]error)}
+	return &recRunner{fail: make(map[string]error), out: make(map[string]string)}
 }
 
 func (r *recRunner) Run(name string, args ...string) error {
@@ -880,6 +910,42 @@ func (r *recRunner) Run(name string, args ...string) error {
 		return err
 	}
 	return nil
+}
+
+// RunCapture implements the optional OutputRunner interface used by
+// imageFresh and DetectGentooSyncSource.
+func (r *recRunner) RunCapture(name string, args ...string) (string, error) {
+	key := strings.Join(append([]string{name}, args...), " ")
+	r.calls = append(r.calls, append([]string{name}, args...))
+	if err := r.fail[key]; err != nil {
+		return "", err
+	}
+	return r.out[key], nil
+}
+
+// markImageFresh stubs `podman image inspect --format json <name>`
+// to report the image as existing with the given age relative to the real
+// clock (used by callers that inject no clock of their own).
+func (r *recRunner) markImageFresh(name string, age time.Duration) {
+	r.setImageAge(name, age, time.Now())
+}
+
+// setImageAge is markImageFresh with an explicit reference time.
+func (r *recRunner) setImageAge(name string, age time.Duration, ref time.Time) {
+	r.fail[strings.Join([]string{"podman", "image", "exists", name}, " ")] = nil
+	key := fmt.Sprintf("podman image inspect --format json %s", name)
+	r.out[key] = fmt.Sprintf(`[{"Created":%q}]`, ref.Add(-age).UTC().Format(time.RFC3339Nano))
+}
+
+// isolateHostSyncSource keeps tests from touching the host's real
+// /var/db/repos/gentoo and /etc/portage/repos.conf during sync-source
+// detection (plan 38).
+func isolateHostSyncSource(t *testing.T) {
+	t.Helper()
+	oldPath := GentooRepoPath
+	GentooRepoPath = filepath.Join(t.TempDir(), "no-such-repo")
+	t.Cleanup(func() { GentooRepoPath = oldPath })
+	withReposConfDir(t)
 }
 
 func (r *recRunner) RunWithEnv(env []string, name string, args ...string) error {
@@ -908,6 +974,8 @@ func TestContainerArgs_UseFlags(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(overlay, "profiles", "repo_name"), []byte("bennypowers"), 0644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
+
+	isolateHostSyncSource(t)
 
 	stub := newRecRunner()
 	stub.fail["podman image exists larry-test"] = os.ErrNotExist
@@ -972,6 +1040,8 @@ func TestContainerArgs_NoUseFlagsNoEnv(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
+	isolateHostSyncSource(t)
+
 	stub := newRecRunner()
 	stub.fail["podman image exists larry-test"] = os.ErrNotExist
 
@@ -1025,5 +1095,574 @@ func TestGetUseEnvArgs_SpaceForm(t *testing.T) {
 	}
 	if got := getUseEnvArgs(nil); got != nil {
 		t.Errorf("getUseEnvArgs nil cfg = %v, want nil", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Plan 38 — freshness gate, EnsureImage, sync build-args, containerfile search
+// ---------------------------------------------------------------------------
+
+// buildFixtureOverlay creates an overlay with repo_name and a Containerfile.
+func buildFixtureOverlay(t *testing.T) string {
+	t.Helper()
+	isolateHostSyncSource(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "profiles"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "profiles", "repo_name"), []byte("test-overlay"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Containerfile.larry-test"), []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestEnsureImage_FreshNoBuild(t *testing.T) {
+	stub := newRecRunner()
+	stub.markImageFresh("larry-test", time.Hour)
+
+	if err := EnsureImage("larry-test", buildFixtureOverlay(t), false, stub, nil); err != nil {
+		t.Fatalf("EnsureImage: %v", err)
+	}
+	for _, c := range stub.calls {
+		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
+			t.Fatalf("fresh image must not be rebuilt; calls = %v", stub.calls)
+		}
+	}
+}
+
+func TestEnsureImage_StaleRebuilds(t *testing.T) {
+	overlay := buildFixtureOverlay(t)
+	stub := newRecRunner()
+	stub.markImageFresh("larry-test", 48*time.Hour)
+
+	if err := EnsureImage("larry-test", overlay, false, stub, nil); err != nil {
+		t.Fatalf("EnsureImage: %v", err)
+	}
+	var buildCall []string
+	for _, c := range stub.calls {
+		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
+			buildCall = c
+			break
+		}
+	}
+	if len(buildCall) == 0 {
+		t.Fatalf("stale image must be rebuilt; calls = %v", stub.calls)
+	}
+}
+
+func TestEnsureImage_ForceRebuildsFreshImage(t *testing.T) {
+	stub := newRecRunner()
+	stub.markImageFresh("larry-test", time.Minute)
+
+	if err := EnsureImage("larry-test", buildFixtureOverlay(t), true, stub, nil); err != nil {
+		t.Fatalf("EnsureImage: %v", err)
+	}
+	foundBuild := false
+	for _, c := range stub.calls {
+		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
+			foundBuild = true
+			break
+		}
+	}
+	if !foundBuild {
+		t.Errorf("force must rebuild a fresh image; calls = %v", stub.calls)
+	}
+}
+
+func TestEnsureImage_AbsentBuilds(t *testing.T) {
+	stub := newRecRunner()
+	stub.fail["podman image exists larry-test"] = fmt.Errorf("no such image")
+
+	if err := EnsureImage("larry-test", buildFixtureOverlay(t), false, stub, nil); err != nil {
+		t.Fatalf("EnsureImage: %v", err)
+	}
+	foundBuild := false
+	for _, c := range stub.calls {
+		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
+			foundBuild = true
+			break
+		}
+	}
+	if !foundBuild {
+		t.Errorf("absent image must be built; calls = %v", stub.calls)
+	}
+}
+
+func TestEnsureImage_PassesHostSyncSourceAsBuildArgs(t *testing.T) {
+	// A host git mirror of ::gentoo must reach podman build as build args.
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	overlay := buildFixtureOverlay(t)
+	// Point detection at the fake mirror AFTER the fixture (which isolates
+	// the real host paths).
+	oldPath := GentooRepoPath
+	GentooRepoPath = repo
+	t.Cleanup(func() { GentooRepoPath = oldPath })
+
+	stub := newRecRunner()
+	stub.markImageFresh("larry-test", 48*time.Hour)
+	stub.out[fmt.Sprintf("git -C %s remote get-url origin", repo)] = "git://10.0.0.5/gentoo"
+
+	if err := EnsureImage("larry-test", overlay, false, stub, nil); err != nil {
+		t.Fatalf("EnsureImage: %v", err)
+	}
+	var buildCall []string
+	for _, c := range stub.calls {
+		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
+			buildCall = c
+			break
+		}
+	}
+	if len(buildCall) == 0 {
+		t.Fatalf("no build call; calls = %v", stub.calls)
+	}
+	for _, want := range []string{"GENTOO_SYNC_TYPE=git", "GENTOO_SYNC_URI=git://10.0.0.5/gentoo"} {
+		if !contains(buildCall, want) {
+			t.Errorf("build call missing %q; call = %v", want, buildCall)
+		}
+	}
+}
+
+func TestEnsureImage_NoSyncSourceNoBuildArgs(t *testing.T) {
+	oldPath := GentooRepoPath
+	GentooRepoPath = filepath.Join(t.TempDir(), "no-such-repo")
+	t.Cleanup(func() { GentooRepoPath = oldPath })
+	withReposConfDir(t) // empty → fallback
+
+	overlay := buildFixtureOverlay(t)
+	stub := newRecRunner()
+	stub.markImageFresh("larry-test", 48*time.Hour)
+
+	if err := EnsureImage("larry-test", overlay, false, stub, nil); err != nil {
+		t.Fatalf("EnsureImage: %v", err)
+	}
+	var buildCall []string
+	for _, c := range stub.calls {
+		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
+			buildCall = c
+			break
+		}
+	}
+	if len(buildCall) == 0 {
+		t.Fatalf("no build call; calls = %v", stub.calls)
+	}
+	for _, a := range buildCall {
+		if strings.HasPrefix(a, "GENTOO_SYNC_") {
+			t.Errorf("unexpected sync build arg %q without a detected host source; call = %v", a, buildCall)
+		}
+	}
+}
+
+// TestContainer rebuilds a stale image and reuses a fresh one (plan 38).
+func TestContainer_RebuildsStaleImage(t *testing.T) {
+	tmpDir := t.TempDir()
+	ebuildPath := filepath.Join(tmpDir, "dev-util", "javy", "javy-9.1.0.ebuild")
+	if err := os.MkdirAll(filepath.Dir(ebuildPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ebuildPath, []byte("EAPI=8\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmpDir, "profiles"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "profiles", "repo_name"), []byte("bennypowers"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "Containerfile.larry-test"), []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	isolateHostSyncSource(t)
+
+	stub := newRecRunner()
+	stub.markImageFresh("larry-test", 72*time.Hour) // 3 days old → stale
+
+	cfg := &ContainerConfig{Overlay: tmpDir, CacheDir: filepath.Join(tmpDir, "cache"), ImageName: "larry-test"}
+	if err := TestContainer(ebuildPath, cfg, stub, false); err != nil {
+		t.Fatalf("TestContainer: %v", err)
+	}
+	foundBuild, foundRun := false, false
+	for _, c := range stub.calls {
+		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
+			foundBuild = true
+		}
+		if len(c) > 1 && c[0] == "podman" && c[1] == "run" {
+			foundRun = true
+		}
+	}
+	if !foundBuild {
+		t.Errorf("stale image must trigger a rebuild; calls = %v", stub.calls)
+	}
+	if !foundRun {
+		t.Errorf("emerge run must still happen; calls = %v", stub.calls)
+	}
+}
+
+func TestContainer_ReusesFreshImage(t *testing.T) {
+	tmpDir := t.TempDir()
+	ebuildPath := filepath.Join(tmpDir, "dev-util", "javy", "javy-9.1.0.ebuild")
+	if err := os.MkdirAll(filepath.Dir(ebuildPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ebuildPath, []byte("EAPI=8\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmpDir, "profiles"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "profiles", "repo_name"), []byte("bennypowers"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "Containerfile.larry-test"), []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	isolateHostSyncSource(t)
+
+	stub := newRecRunner()
+	stub.markImageFresh("larry-test", 30*time.Minute) // fresh
+
+	cfg := &ContainerConfig{Overlay: tmpDir, CacheDir: filepath.Join(tmpDir, "cache"), ImageName: "larry-test"}
+	if err := TestContainer(ebuildPath, cfg, stub, false); err != nil {
+		t.Fatalf("TestContainer: %v", err)
+	}
+	for _, c := range stub.calls {
+		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
+			t.Fatalf("fresh image must not be rebuilt; calls = %v", stub.calls)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// findContainerfile — extended search (plan 38 section 6)
+// ---------------------------------------------------------------------------
+
+func TestFindContainerfile_EnvOverrideWins(t *testing.T) {
+	overlay := t.TempDir()
+	if err := os.WriteFile(filepath.Join(overlay, "Containerfile.larry-test"), []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// A file in the overlay too — the env override must still win.
+	explicit := filepath.Join(t.TempDir(), "my-containerfile")
+	if err := os.WriteFile(explicit, []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LARRY_CONTAINERFILE", explicit)
+
+	if got := findContainerfile(overlay); got != explicit {
+		t.Errorf("findContainerfile = %q, want env override %q", got, explicit)
+	}
+}
+
+func TestFindContainerfile_NextToExecutable(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skipf("cannot resolve test binary: %v", err)
+	}
+	cfPath := filepath.Join(filepath.Dir(exe), "Containerfile.larry-test")
+	if _, err := os.Stat(cfPath); err == nil {
+		t.Skip("test binary dir already contains a Containerfile.larry-test")
+	}
+	if err := os.WriteFile(cfPath, []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(cfPath) })
+
+	if got := findContainerfile(t.TempDir()); got != cfPath {
+		t.Errorf("findContainerfile = %q, want next to executable %q", got, cfPath)
+	}
+}
+
+func TestFindContainerfile_InOverlay(t *testing.T) {
+	overlay := t.TempDir()
+	want := filepath.Join(overlay, "Containerfile.larry-test")
+	if err := os.WriteFile(want, []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := findContainerfile(overlay); got != want {
+		t.Errorf("findContainerfile = %q, want %q", got, want)
+	}
+}
+
+func TestFindContainerfile_NotFound(t *testing.T) {
+	if got := findContainerfile(filepath.Join(t.TempDir(), "missing")); got != "" {
+		t.Errorf("findContainerfile = %q, want empty", got)
+	}
+}
+
+func contains(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------------------
+// Plan 38 (fix) — host-git donor context + bare Containerfile fallback
+// ---------------------------------------------------------------------------
+
+func TestBuildImage_GitSyncUsesDonorContext(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git on the test host")
+	}
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	overlay := buildFixtureOverlay(t)
+	oldPath := GentooRepoPath
+	GentooRepoPath = repo
+	t.Cleanup(func() { GentooRepoPath = oldPath })
+
+	stub := newRecRunner()
+	stub.out[fmt.Sprintf("git -C %s remote get-url origin", repo)] = "git://10.0.0.5/gentoo"
+
+	src, err := buildImage(filepath.Join(overlay, "Containerfile.larry-test"), overlay, "larry-test", stub)
+	if err != nil {
+		t.Fatalf("buildImage: %v", err)
+	}
+	if src.SyncType != "git" {
+		t.Fatalf("src = %+v, want git", src)
+	}
+	var buildCall []string
+	for _, c := range stub.calls {
+		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
+			buildCall = c
+			break
+		}
+	}
+	if len(buildCall) == 0 {
+		t.Fatalf("no build call; calls = %v", stub.calls)
+	}
+	// The context is the argument after '-f <containerfile>'.
+	fIdx := indexOf(buildCall, "-f")
+	if fIdx == -1 || fIdx+2 > len(buildCall) {
+		t.Fatalf("no -f in build call; call = %v", buildCall)
+	}
+	contextDir := buildCall[fIdx+2]
+	if contextDir == overlay {
+		t.Errorf("git sync must build from the donor context, not the overlay; call = %v", buildCall)
+	}
+	// The sync build args were forwarded (the donor contents are covered
+	// by TestStageGitDonor; the dir is cleaned up when buildImage returns).
+	for _, want := range []string{"GENTOO_SYNC_TYPE=git", "GENTOO_SYNC_URI=git://10.0.0.5/gentoo"} {
+		if !contains(buildCall, want) {
+			t.Errorf("build call missing %q; call = %v", want, buildCall)
+		}
+	}
+}
+
+func TestBuildImage_GitDonorDirRemoved(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git on the test host")
+	}
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	overlay := buildFixtureOverlay(t)
+	oldPath := GentooRepoPath
+	GentooRepoPath = repo
+	t.Cleanup(func() { GentooRepoPath = oldPath })
+
+	stub := newRecRunner()
+	stub.out[fmt.Sprintf("git -C %s remote get-url origin", repo)] = "git://10.0.0.5/gentoo"
+
+	if _, err := buildImage(filepath.Join(overlay, "Containerfile.larry-test"), overlay, "larry-test", stub); err != nil {
+		t.Fatalf("buildImage: %v", err)
+	}
+	var contextDir string
+	for _, c := range stub.calls {
+		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
+			fIdx := indexOf(c, "-f")
+			if fIdx >= 0 && fIdx+2 <= len(c)-1 {
+				contextDir = c[fIdx+2]
+			}
+			break
+		}
+	}
+	if contextDir == "" {
+		t.Fatalf("no build context; calls = %v", stub.calls)
+	}
+	if _, err := os.Stat(contextDir); !os.IsNotExist(err) {
+		t.Errorf("donor dir %q must be removed after the build", contextDir)
+	}
+}
+
+func TestStageGitDonor(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git on the test host")
+	}
+	dir, err := stageGitDonor()
+	if err != nil {
+		t.Fatalf("stageGitDonor: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	info, err := os.Stat(filepath.Join(dir, "host-git"))
+	if err != nil {
+		t.Fatalf("donor dir does not carry host-git: %v", err)
+	}
+	if info.Mode().Perm()&0100 == 0 {
+		t.Errorf("host-git must be executable, mode = %v", info.Mode())
+	}
+	// It must be the resolved real binary (same size).
+	gitBin, err := findGitBinary()
+	if err == nil {
+		binInfo, err := os.Stat(gitBin)
+		if err == nil && info.Size() != binInfo.Size() {
+			t.Errorf("host-git size = %d, want %d (size of %s)", info.Size(), binInfo.Size(), gitBin)
+		}
+	}
+}
+
+func TestStageGitDonor_SkipsScriptWrappers(t *testing.T) {
+	realBin, err := findGitBinary()
+	if err != nil {
+		t.Skip("no git binary on the test host")
+	}
+	// A wrapper script earlier in PATH must be skipped.
+	wrapDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wrapDir, "git"),
+		[]byte("#!/bin/sh\nexec /usr/bin/git \"$@\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapDir+string(os.PathListSeparator)+filepath.Dir(realBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	dir, err := stageGitDonor()
+	if err != nil {
+		t.Fatalf("stageGitDonor: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	data, err := os.ReadFile(filepath.Join(dir, "host-git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(string(data), "#!") {
+		t.Error("donor is a script wrapper — the real binary must win over PATH scripts")
+	}
+}
+
+func TestFindGitBinary_NotAFound(t *testing.T) {
+	// A PATH with only a script wrapper.
+	wrapDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wrapDir, "git"),
+		[]byte("#!/bin/sh\nexec /usr/bin/git\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapDir)
+
+	if got, err := findGitBinary(); err == nil {
+		t.Errorf("findGitBinary = %q, want error (only a script wrapper on PATH)", got)
+	}
+}
+
+func TestBuildImage_RsyncSyncKeepsOverlayContext(t *testing.T) {
+	overlay := buildFixtureOverlay(t)
+	dir := withReposConfDir(t) // after the fixture: it must win
+	if err := os.WriteFile(filepath.Join(dir, "gentoo.conf"),
+		[]byte("[gentoo]\nsync-type = rsync\nsync-uri = rsync://mirror.example.com/gentoo\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := GentooRepoPath
+	GentooRepoPath = filepath.Join(t.TempDir(), "no-such-repo")
+	t.Cleanup(func() { GentooRepoPath = oldPath })
+
+	stub := newRecRunner()
+	src, err := buildImage(filepath.Join(overlay, "Containerfile.larry-test"), overlay, "larry-test", stub)
+	if err != nil {
+		t.Fatalf("buildImage: %v", err)
+	}
+	if src.SyncType != "rsync" {
+		t.Fatalf("src = %+v, want rsync", src)
+	}
+	var buildCall []string
+	for _, c := range stub.calls {
+		if len(c) > 1 && c[0] == "podman" && c[1] == "build" {
+			buildCall = c
+			break
+		}
+	}
+	if len(buildCall) == 0 {
+		t.Fatalf("no build call; calls = %v", stub.calls)
+	}
+	fIdx := indexOf(buildCall, "-f")
+	if fIdx == -1 || fIdx+2 > len(buildCall)-1 {
+		t.Fatalf("no -f in build call; call = %v", buildCall)
+	}
+	if got := buildCall[fIdx+2]; got != overlay {
+		t.Errorf("rsync build context = %q, want the overlay %q (D6)", got, overlay)
+	}
+	// rsync sources are forwarded too (the host's rsync mirror may beat
+	// the public stage3 default).
+	for _, want := range []string{"GENTOO_SYNC_TYPE=rsync", "GENTOO_SYNC_URI=rsync://mirror.example.com/gentoo"} {
+		if !contains(buildCall, want) {
+			t.Errorf("build call missing %q; call = %v", want, buildCall)
+		}
+	}
+}
+
+func TestFindContainerfile_BareContainerfileFallback(t *testing.T) {
+	// The reference overlay names its test image file 'Containerfile'.
+	overlay := t.TempDir()
+	if err := os.WriteFile(filepath.Join(overlay, "Containerfile"), []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got := findContainerfile(overlay)
+	if got != filepath.Join(overlay, "Containerfile") {
+		t.Errorf("findContainerfile = %q, want the overlay's bare Containerfile", got)
+	}
+}
+
+func TestFindContainerfile_LarryNameBeatsBareContainerfile(t *testing.T) {
+	// The larry-specific name wins even when a bare Containerfile sits
+	// closer in the search order (cwd before overlay).
+	overlay := t.TempDir()
+	if err := os.WriteFile(filepath.Join(overlay, "Containerfile.larry-test"), []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.MkdirTemp("", "larry-cwd-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(wd) }()
+	if err := os.Chdir(wd); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	if err := os.WriteFile(filepath.Join(wd, "Containerfile"), []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := findContainerfile(overlay)
+	if got != filepath.Join(overlay, "Containerfile.larry-test") {
+		t.Errorf("findContainerfile = %q, want the overlay's Containerfile.larry-test (name beats location)", got)
+	}
+}
+
+func TestFindContainerfile_EnvOverrideMissingIsFatal(t *testing.T) {
+	// An explicit override pointing at a missing file must not silently
+	// fall back to some other Containerfile.
+	overlay := t.TempDir()
+	if err := os.WriteFile(filepath.Join(overlay, "Containerfile.larry-test"), []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LARRY_CONTAINERFILE", filepath.Join(t.TempDir(), "does-not-exist"))
+
+	if got := findContainerfile(overlay); got != "" {
+		t.Errorf("findContainerfile = %q, want empty (missing explicit override must not fall back)", got)
 	}
 }

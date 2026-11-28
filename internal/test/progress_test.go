@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLocal_EmitsProgress(t *testing.T) {
@@ -100,7 +101,16 @@ func TestContainer_EmitsProgressSteps(t *testing.T) {
 		CacheDir: filepath.Join(dir, "cache"),
 		Progress: func(ev ProgressEvent) { events = append(events, ev) },
 	}
-	if err := TestContainer(ebuildPath, cfg, newRecRunner(), false); err != nil {
+	// Fresh image: the progress path must not rebuild (and thus not touch
+	// the host's real ::gentoo checkout).
+	stub := newRecRunner()
+	stub.markImageFresh("larry-test", time.Hour)
+	oldPath := GentooRepoPath
+	GentooRepoPath = filepath.Join(dir, "no-such-repo")
+	t.Cleanup(func() { GentooRepoPath = oldPath })
+	withReposConfDir(t)
+
+	if err := TestContainer(ebuildPath, cfg, stub, false); err != nil {
 		t.Fatalf("TestContainer: %v", err)
 	}
 

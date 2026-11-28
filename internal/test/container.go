@@ -1,7 +1,9 @@
 package test
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,12 +23,20 @@ type ContainerConfig struct {
 	Progress  ProgressFunc // optional progress sink
 }
 
+// ResolveImageName returns the container image name, applying the default.
+func ResolveImageName(imageName string) string {
+	if imageName == "" {
+		return "larry-test"
+	}
+	return imageName
+}
+
 // getImageName returns the container image name.
 func getImageName(cfg *ContainerConfig) string {
-	if cfg != nil && cfg.ImageName != "" {
-		return cfg.ImageName
+	if cfg == nil {
+		return ResolveImageName("")
 	}
-	return "larry-test"
+	return ResolveImageName(cfg.ImageName)
 }
 
 // ---------------------------------------------------------------------------
@@ -78,18 +88,6 @@ func getUseEnvArgs(cfg *ContainerConfig) []string {
 		return nil
 	}
 	return []string{"-e", "USE=" + normalized}
-}
-
-// ---------------------------------------------------------------------------
-// D5 — imageExists checks via podman image exists, not a sentinel file.
-// ---------------------------------------------------------------------------
-
-func imageExists(name string, runner CmdRunner) bool {
-	if runner == nil {
-		runner = &realRunner{}
-	}
-	err := runner.Run("podman", "image", "exists", name)
-	return err == nil
 }
 
 // ---------------------------------------------------------------------------
@@ -164,18 +162,32 @@ func checkPodmanAvailable(runner CmdRunner) error {
 	return nil
 }
 
-// findContainerfile searches for the Containerfile.larry-test.
+// findContainerfile searches for the test Containerfile.
+// An explicit $LARRY_CONTAINERFILE path wins (and is the only path
+// considered). Otherwise each search location — next to the running
+// executable, the current directory, the overlay, /usr/share/larry/ — is
+// tried for 'Containerfile.larry-test' first (the larry-specific name),
+// then for a bare 'Containerfile' (the reference overlay's name).
 func findContainerfile(overlay string) string {
-	// Search paths
-	searchPaths := []string{
-		"Containerfile.larry-test",
-		filepath.Join(overlay, "Containerfile.larry-test"),
-		"/usr/share/larry/Containerfile.larry-test",
+	if p := os.Getenv("LARRY_CONTAINERFILE"); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		return ""
 	}
 
-	for _, path := range searchPaths {
-		if _, err := os.Stat(path); err == nil {
-			return path
+	var dirs []string
+	if exe, err := os.Executable(); err == nil {
+		dirs = append(dirs, filepath.Dir(exe))
+	}
+	dirs = append(dirs, ".", overlay, "/usr/share/larry")
+
+	for _, name := range []string{"Containerfile.larry-test", "Containerfile"} {
+		for _, dir := range dirs {
+			p := filepath.Join(dir, name)
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
 		}
 	}
 	return ""
@@ -208,26 +220,210 @@ func resolveRepoName(overlay string) string {
 }
 
 // buildImage builds the container image from Containerfile.
-// D5: uses podman image exists (not sentinel file).
 // D6: build context is overlay, not ".".
-func buildImage(containerfile string, overlay, imageName string, runner CmdRunner) error {
+// The host's ::gentoo sync source (local git mirror, rsync mirror) is
+// detected and forwarded as GENTOO_SYNC_TYPE / GENTOO_SYNC_URI build args;
+// the returned SyncSource tells the caller which source was used (zero
+// value = the Containerfile's built-in default).
+func buildImage(containerfile, overlay, imageName string, runner CmdRunner) (SyncSource, error) {
+	if containerfile == "" {
+		return SyncSource{}, errors.New(containerfileSearchHint())
+	}
 	// Check if Containerfile exists
 	if _, err := os.Stat(containerfile); err != nil {
-		return fmt.Errorf("containerfile not found: %s (create with 'larry container init')", containerfile)
+		return SyncSource{}, fmt.Errorf("containerfile not found: %s (%s)", containerfile, containerfileSearchHint())
 	}
 
 	// Resolve repo name
 	repo := resolveRepoName(overlay)
 
-	// Build image: context = overlay, not "."
-	args := []string{"build", "-t", imageName, "-f", containerfile, overlay}
+	// Forward the host's ::gentoo sync source so the image syncs through
+	// the host's own mirror (plan 38).
+	src, err := DetectGentooSyncSource(GentooRepoPath, runner)
+	if err != nil {
+		return SyncSource{}, fmt.Errorf("detecting host ::gentoo sync source: %w", err)
+	}
+
+	// stage3 has no git and emerge cannot run before the first sync
+	// (invalid profile), so a git sync borrows the host's git binary:
+	// it is staged in a temp build context as 'host-git' and the
+	// Containerfile COPYs it in. The rsync/default path keeps the overlay
+	// as build context (D6).
+	contextDir := overlay
+	var donorDir string
+	if src.SyncType == "git" {
+		donorDir, err = stageGitDonor()
+		if err != nil {
+			return SyncSource{}, fmt.Errorf("staging host git binary for the git sync: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(donorDir) }()
+		contextDir = donorDir
+	}
+
+	// Build image: context = overlay (or the git donor dir), not ".".
+	args := []string{"build", "-t", imageName, "-f", containerfile, contextDir}
 	if repo != "" {
 		args = append(args, "--build-arg", "REPO="+repo)
 	}
-	if err := runner.Run("podman", args...); err != nil {
-		return fmt.Errorf("podman build failed: %w", err)
+	if src.SyncType != "" && src.SyncURI != "" {
+		args = append(args,
+			"--build-arg", "GENTOO_SYNC_TYPE="+src.SyncType,
+			"--build-arg", "GENTOO_SYNC_URI="+src.SyncURI,
+		)
 	}
+
+	if err := runner.Run("podman", args...); err != nil {
+		return SyncSource{}, fmt.Errorf("podman build failed: %w", err)
+	}
+	return src, nil
+}
+
+// stageGitDonor copies the host's git binary into a fresh temp directory as
+// 'host-git' — the build context for git-sync image builds. Only a real
+// binary is usable inside the container, so PATH entries that are shell
+// script wrappers are skipped. The caller removes the returned directory.
+func stageGitDonor() (string, error) {
+	gitBin, err := findGitBinary()
+	if err != nil {
+		return "", fmt.Errorf("git sync selected but %w", err)
+	}
+	data, err := os.ReadFile(gitBin)
+	if err != nil {
+		return "", fmt.Errorf("reading %s: %w", gitBin, err)
+	}
+	dir, err := os.MkdirTemp("", "larry-git-donor-")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "host-git"), data, 0755); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+// findGitBinary returns the first PATH entry named 'git' that is a regular
+// file and not an interpreted script (a shebang file). Symlinks are
+// followed, so /usr/bin/git -> ../libexec/git-core/git resolves to the
+// binary.
+func findGitBinary() (string, error) {
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" {
+			dir = "."
+		}
+		candidate := filepath.Join(dir, "git")
+		info, err := os.Stat(candidate) // follows symlinks
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if isScriptFile(candidate) {
+			continue
+		}
+		return candidate, nil
+	}
+	return "", errors.New("no git binary found on PATH (only script wrappers)")
+}
+
+// isScriptFile reports whether the file at path starts with a shebang.
+func isScriptFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	var buf [2]byte
+	if _, err := io.ReadFull(f, buf[:]); err != nil {
+		return false
+	}
+	return string(buf[:]) == "#!"
+}
+
+// containerfileSearchHint names the real search paths (replaces the stale
+// "larry container init" wording).
+func containerfileSearchHint() string {
+	return "searched $LARRY_CONTAINERFILE, next to the larry executable, the current directory, the overlay, and /usr/share/larry/"
+}
+
+// ---------------------------------------------------------------------------
+// Plan 38 — image freshness gate and shared rebuild path
+// ---------------------------------------------------------------------------
+
+// defaultContainerRunner picks the runner the way TestContainer does: an
+// injected TestRunnerForContainer if present, else the real one.
+func defaultContainerRunner() CmdRunner {
+	if TestRunnerForContainer != nil {
+		return TestRunnerForContainer
+	}
+	return &realRunner{}
+}
+
+// EnsureImage makes sure the test container image is available: it rebuilds
+// when the image is absent, older than ImageMaxAge, or force is set, and
+// reuses a fresh image untouched. Rebuild failure is returned as-is — larry
+// does not silently fall back to a stale image.
+func EnsureImage(imageName, overlay string, force bool, runner CmdRunner, progress ProgressFunc) error {
+	if runner == nil {
+		runner = defaultContainerRunner()
+	}
+	fresh, age, err := imageFresh(imageName, runner, nowFunc())
+	if err != nil {
+		return err
+	}
+	if !force && fresh {
+		return nil
+	}
+
+	reason := "image: building (absent)"
+	switch {
+	case fresh:
+		reason = fmt.Sprintf("image: rebuilding (forced, %s old)", humanAge(age))
+	case age > 0:
+		reason = fmt.Sprintf("image: updating (stale, %s old)", humanAge(age))
+	}
+
+	reportProgress(progress, ProgressEvent{Kind: ProgressStep, Step: reason, State: StepRunning})
+	containerfile := findContainerfile(overlay)
+	src, err := buildImage(containerfile, overlay, imageName, runner)
+	if err != nil {
+		reportProgress(progress, ProgressEvent{Kind: ProgressError, Err: err})
+		return err
+	}
+	if src.SyncType != "" && src.SyncURI != "" {
+		how := "host " + src.SyncType + " mirror"
+		reportProgress(progress, ProgressEvent{Kind: ProgressStep, Step: "image sync", Message: src.SyncURI + " (" + how + ")", State: StepDone})
+	}
+	reportProgress(progress, ProgressEvent{Kind: ProgressStep, Step: reason, State: StepDone})
 	return nil
+}
+
+// SyncImage implements `larry test sync`: when the image is fresh (and
+// force is false) it prints a no-op status and exits 0; otherwise it
+// rebuilds. Pretend mode prints the would-be action without any podman
+// calls (D4).
+func SyncImage(imageName, overlay string, force, pretend bool, runner CmdRunner, progress ProgressFunc) error {
+	if runner == nil {
+		runner = defaultContainerRunner()
+	}
+	containerfile := findContainerfile(overlay)
+	if pretend {
+		if containerfile == "" {
+			fmt.Printf("Would ensure image %s (no Containerfile.larry-test found: %s)\n", imageName, containerfileSearchHint())
+		} else {
+			fmt.Printf("Would ensure image %s from %s (rebuild if absent or older than 24h)\n", imageName, containerfile)
+		}
+		return nil
+	}
+	if !force {
+		fresh, age, err := imageFresh(imageName, runner, nowFunc())
+		if err != nil {
+			return err
+		}
+		if fresh {
+			fmt.Printf("image %s is %s old — up to date (use --force to update now)\n", imageName, humanAge(age))
+			return nil
+		}
+	}
+	return EnsureImage(imageName, overlay, true, runner, progress)
 }
 
 // ---------------------------------------------------------------------------
@@ -260,17 +456,9 @@ func TestContainer(ebuildPath string, cfg *ContainerConfig, runner CmdRunner, pr
 	}
 
 	// Resolve cache dir and image name.
+	// (The Containerfile itself is resolved by EnsureImage, plan 38.)
 	cacheDir := getCacheDir(cfg)
 	imageName := getImageName(cfg)
-
-	// Find Containerfile — after nil guard (D8).
-	containerfile := findContainerfile(cfg.Overlay)
-	if containerfile == "" {
-		// Search in ebuild directory
-		ebuildDir := getEbuildDir(ebuildPath)
-		containerfile = filepath.Join(ebuildDir, "Containerfile.larry-test")
-	}
-	// D8: deleted unreachable second if containerfile == ""
 
 	// D4: If pretending, print the command and return immediately.
 	// No podman check, no image build, no container run.
@@ -304,14 +492,12 @@ func TestContainer(ebuildPath string, cfg *ContainerConfig, runner CmdRunner, pr
 	}
 	reportProgress(cfg.Progress, ProgressEvent{Kind: ProgressStep, Step: "podman", State: StepDone})
 
-	// D5: Check image existence via podman image exists.
+	// D5 (plan 38): freshness gate — build the image only when it is absent
+	// or older than ImageMaxAge.
 	reportProgress(cfg.Progress, ProgressEvent{Kind: ProgressStep, Step: "image", State: StepRunning})
-	if !imageExists(imageName, runner) {
-		// D5: Image absent — build it.
-		if err := buildImage(containerfile, cfg.Overlay, imageName, runner); err != nil {
-			reportProgress(cfg.Progress, ProgressEvent{Kind: ProgressError, Err: err})
-			return err
-		}
+	if err := EnsureImage(imageName, cfg.Overlay, false, runner, cfg.Progress); err != nil {
+		reportProgress(cfg.Progress, ProgressEvent{Kind: ProgressError, Err: err})
+		return err
 	}
 	reportProgress(cfg.Progress, ProgressEvent{Kind: ProgressStep, Step: "image", State: StepDone})
 
@@ -344,6 +530,14 @@ func (r *realRunner) RunWithEnv(env []string, name string, args ...string) error
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
+}
+
+// RunCapture implements OutputRunner.
+func (r *realRunner) RunCapture(name string, args ...string) (string, error) {
+	output.Tracef("exec: %s %s", name, strings.Join(args, " "))
+	cmd := exec.Command(name, args...)
+	out, err := cmd.Output()
+	return string(out), err
 }
 
 // getEbuildDir returns the directory containing the ebuild.

@@ -19,7 +19,7 @@ func readContainerfile(t *testing.T) string {
 // stripComments returns lines with everything from the first '#' stripped.
 func stripComments(content string) []string {
 	var out []string
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.SplitSeq(content, "\n") {
 		if idx := strings.Index(line, "#"); idx >= 0 {
 			line = line[:idx]
 		}
@@ -44,7 +44,7 @@ func TestContainerfile_Present(t *testing.T) {
 
 func TestContainerfile_UsesGentooStage3(t *testing.T) {
 	content := readContainerfile(t)
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.SplitSeq(content, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && fields[0] == "FROM" {
 			want := "docker.io/gentoo/stage3:amd64-openrc"
@@ -101,17 +101,119 @@ func TestContainerfile_SetsDistdirAndPkgdir(t *testing.T) {
 // --- TestContainerfile_SyncsPortageTree ---
 
 func TestContainerfile_SyncsPortageTree(t *testing.T) {
+	// Continuation lines (backslash) are joined so RUNs spanning lines are
+	// checked as one command.
 	content := readContainerfile(t)
+	var joined strings.Builder
 	for _, line := range stripComments(content) {
 		trimmed := strings.TrimSpace(line)
+		if rest, ok := strings.CutSuffix(trimmed, "\\"); ok {
+			joined.WriteString(rest)
+			joined.WriteString(" ")
+			continue
+		}
+		if strings.HasPrefix(joined.String(), "RUN ") {
+			cmd := strings.TrimSpace(joined.String()[4:] + " " + trimmed)
+			joined.Reset()
+			if strings.Contains(cmd, "emaint sync -r gentoo") {
+				return
+			}
+		}
 		if strings.HasPrefix(trimmed, "RUN ") {
 			cmd := strings.TrimSpace(trimmed[4:])
-			if strings.HasPrefix(cmd, "emaint sync -r gentoo") {
+			if strings.Contains(cmd, "emaint sync -r gentoo") {
 				return
 			}
 		}
 	}
 	t.Error("Containerfile must sync the gentoo tree with emaint")
+}
+
+// --- TestContainerfile_HasGentooSyncArgs (plan 38) ---
+
+func TestContainerfile_HasGentooSyncArgs(t *testing.T) {
+	content := readContainerfile(t)
+	for _, line := range stripComments(content) {
+		if strings.TrimSpace(line) == `ARG GENTOO_SYNC_TYPE=""` {
+			return
+		}
+	}
+	t.Error(`Containerfile must declare ARG GENTOO_SYNC_TYPE=""`)
+}
+
+func TestContainerfile_HasGentooSyncURIArg(t *testing.T) {
+	content := readContainerfile(t)
+	for _, line := range stripComments(content) {
+		if strings.TrimSpace(line) == `ARG GENTOO_SYNC_URI=""` {
+			return
+		}
+	}
+	t.Error(`Containerfile must declare ARG GENTOO_SYNC_URI=""`)
+}
+
+// --- TestContainerfile_GitSyncInstallsGitFirst (plan 38) ---
+
+// collectCommands joins backslash-continued lines and returns the RUN
+// command bodies in order.
+func collectCommands(content string) []string {
+	var joined strings.Builder
+	var commands []string
+	for _, line := range stripComments(content) {
+		trimmed := strings.TrimSpace(line)
+		if rest, ok := strings.CutSuffix(trimmed, "\\"); ok {
+			joined.WriteString(rest)
+			joined.WriteString(" ")
+			continue
+		}
+		full := strings.TrimSpace(joined.String() + " " + trimmed)
+		joined.Reset()
+		if strings.HasPrefix(full, "RUN ") {
+			commands = append(commands, full[4:])
+		}
+	}
+	return commands
+}
+
+func TestContainerfile_GitSyncBorrowsHostGit(t *testing.T) {
+	content := readContainerfile(t)
+
+	// stage3 has no git and emerge cannot run before the first sync (the
+	// profile is invalid until the tree exists), so a git sync must borrow
+	// the host's git binary from the build context — not emerge it.
+	if !strings.Contains(content, "COPY host-git* /tmp/larry-donor/") {
+		t.Error("Containerfile must COPY the donated host-git binary (wildcard so rsync builds stay no-op)")
+	}
+
+	commands := collectCommands(content)
+	donorBeforeSync, confGuarded, noEmergeBeforeSync := false, false, true
+	for _, cmd := range commands {
+		if strings.Contains(cmd, "emaint sync -r gentoo") {
+			idxGit := strings.Index(cmd, "/tmp/larry-donor/host-git")
+			idxSync := strings.Index(cmd, "emaint sync -r gentoo")
+			if strings.Contains(cmd, `"$GENTOO_SYNC_TYPE" = "git"`) && idxGit >= 0 && idxSync > idxGit {
+				donorBeforeSync = true
+			}
+			if strings.Contains(cmd, "dev-vcs/git") {
+				noEmergeBeforeSync = false
+			}
+		}
+		if strings.Contains(cmd, "repos.conf/gentoo.conf") {
+			if strings.Contains(cmd, `"$GENTOO_SYNC_TYPE"`) && strings.Contains(cmd, `"$GENTOO_SYNC_URI"`) &&
+				strings.Contains(cmd, "[gentoo]") && strings.Contains(cmd, "sync-type = %s") && strings.Contains(cmd, "sync-uri = %s") {
+				confGuarded = true
+			}
+		}
+	}
+
+	if !donorBeforeSync {
+		t.Error("the donated host git must be installed before 'emaint sync -r gentoo', guarded on GENTOO_SYNC_TYPE=git")
+	}
+	if !noEmergeBeforeSync {
+		t.Error("the gentoo sync RUN must not emerge dev-vcs/git — portage cannot run before the first sync")
+	}
+	if !confGuarded {
+		t.Error("Containerfile must write repos.conf/gentoo.conf guarded on both GENTOO_SYNC_TYPE and GENTOO_SYNC_URI being set")
+	}
 }
 
 // --- TestContainerfile_HasRepoArg ---

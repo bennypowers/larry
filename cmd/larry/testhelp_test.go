@@ -29,6 +29,9 @@ func execCmd(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	testPhases = nil
 	testEmerge = false
 	testPortageTmpdir = ""
+	testImageName = ""
+	testSyncForce = false
+	testProgress = ""
 	upstreamFresh = false
 	upstreamPrereleases = false
 	upstreamOutput = "text"

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"bennypowers.dev/larry/internal/test"
 )
@@ -41,7 +43,9 @@ func (s *cmdStubRunner) RunWithEnv(env []string, name string, args ...string) er
 // ---------------------------------------------------------------------------
 
 func TestTestCmd_EmergeDoesNotPassTTYFalse(t *testing.T) {
-	runner := &cmdStubRunner{}
+	runner := newTestSyncRunner()
+	// Fresh image: the run path must not trigger a rebuild (plan 38).
+	runner.markImageFresh("larry-test", time.Hour)
 	test.TestRunnerForContainer = runner
 	defer func() { test.TestRunnerForContainer = nil }()
 
@@ -54,7 +58,7 @@ func TestTestCmd_EmergeDoesNotPassTTYFalse(t *testing.T) {
 	}
 
 	sawEmerge := false
-	for _, call := range runner.RunCalls {
+	for _, call := range runner.calls {
 		if strings.Contains(call, "--tty=false") {
 			t.Errorf("container run isolated the TTY with no TUI: %q", call)
 		}
@@ -63,7 +67,7 @@ func TestTestCmd_EmergeDoesNotPassTTYFalse(t *testing.T) {
 		}
 	}
 	if !sawEmerge {
-		t.Errorf("no emerge run recorded; calls = %v", runner.RunCalls)
+		t.Errorf("no emerge run recorded; calls = %v", runner.calls)
 	}
 }
 
@@ -523,4 +527,240 @@ func TestChildCommandArgs_NoDryRunByDefault(t *testing.T) {
 	if strings.Contains(strings.Join(got, " "), "--dry-run") {
 		t.Errorf("args = %q, unexpected --dry-run", strings.Join(got, " "))
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Plan 38 — larry test sync [--force]
+// ---------------------------------------------------------------------------
+
+// stubHostSyncSource keeps rebuilds from querying the host's real
+// ::gentoo checkout: when the host repo is a git checkout, stub the
+// origin lookup (detection runs through the injected runner).
+func stubHostSyncSource(r *testSyncRunner) {
+	if _, err := os.Stat(test.GentooRepoPath + "/.git"); err == nil {
+		r.out[fmt.Sprintf("git -C %s remote get-url origin", test.GentooRepoPath)] = "git://10.0.0.5/gentoo"
+	}
+}
+
+// syncOverlay creates a fixture overlay that also carries the Containerfile.
+func syncOverlay(t *testing.T) string {
+	t.Helper()
+	ov := fixtureOverlay(t, nil, nil)
+	if err := os.WriteFile(ov+"/Containerfile.larry-test", []byte("FROM ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return ov
+}
+
+func TestTestSync_FreshNoop(t *testing.T) {
+	runner := newTestSyncRunner()
+	test.TestRunnerForContainer = runner
+	defer func() { test.TestRunnerForContainer = nil }()
+	runner.markImageFresh("larry-test", time.Hour)
+
+	ov := syncOverlay(t)
+	stdout := captureStdout(t, func() {
+		if _, _, err := execCmd(t, "test", "sync", "--overlay", ov); err != nil {
+			t.Fatalf("execCmd: %v", err)
+		}
+	})
+	if !strings.Contains(stdout, "up to date") {
+		t.Errorf("stdout = %q, want 'up to date' message", stdout)
+	}
+	if !strings.Contains(stdout, "use --force") {
+		t.Errorf("stdout = %q, want --force hint", stdout)
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, " build ") || strings.HasPrefix(call, "podman build") {
+			t.Errorf("fresh image must not be rebuilt: %q", call)
+		}
+	}
+}
+
+func TestTestSync_StaleRebuilds(t *testing.T) {
+	runner := newTestSyncRunner()
+	test.TestRunnerForContainer = runner
+	defer func() { test.TestRunnerForContainer = nil }()
+	runner.markImageFresh("larry-test", 48*time.Hour)
+	stubHostSyncSource(runner)
+
+	ov := syncOverlay(t)
+	if _, _, err := execCmd(t, "test", "sync", "--overlay", ov); err != nil {
+		t.Fatalf("execCmd: %v", err)
+	}
+	foundBuild := false
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "podman build") {
+			foundBuild = true
+		}
+	}
+	if !foundBuild {
+		t.Errorf("stale image must be rebuilt; calls = %v", runner.calls)
+	}
+}
+
+func TestTestSync_ForceRebuildsFreshImage(t *testing.T) {
+	runner := newTestSyncRunner()
+	test.TestRunnerForContainer = runner
+	defer func() { test.TestRunnerForContainer = nil }()
+	runner.markImageFresh("larry-test", time.Minute)
+	stubHostSyncSource(runner)
+
+	ov := syncOverlay(t)
+	if _, _, err := execCmd(t, "test", "sync", "--force", "--overlay", ov); err != nil {
+		t.Fatalf("execCmd: %v", err)
+	}
+	foundBuild := false
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call, "podman build") {
+			foundBuild = true
+		}
+	}
+	if !foundBuild {
+		t.Errorf("--force must rebuild a fresh image; calls = %v", runner.calls)
+	}
+}
+
+func TestTestSync_ImageFlagInherited(t *testing.T) {
+	runner := newTestSyncRunner()
+	test.TestRunnerForContainer = runner
+	defer func() { test.TestRunnerForContainer = nil }()
+	runner.markImageFresh("my-image", time.Hour)
+
+	ov := syncOverlay(t)
+	stdout := captureStdout(t, func() {
+		if _, _, err := execCmd(t, "test", "--image", "my-image", "sync", "--overlay", ov); err != nil {
+			t.Fatalf("execCmd: %v", err)
+		}
+	})
+	// The freshness check must have run against the custom image name.
+	foundInspect := false
+	for _, call := range runner.calls {
+		if strings.Contains(call, "image inspect") && strings.HasSuffix(call, "my-image") {
+			foundInspect = true
+		}
+	}
+	if !foundInspect {
+		t.Errorf("--image must be inherited by sync; calls = %v", runner.calls)
+	}
+	if !strings.Contains(stdout, "my-image") {
+		t.Errorf("stdout = %q, want custom image name", stdout)
+	}
+}
+
+func TestTestSync_PretendNoPodmanCalls(t *testing.T) {
+	runner := newTestSyncRunner()
+	test.TestRunnerForContainer = runner
+	defer func() { test.TestRunnerForContainer = nil }()
+	runner.markImageFresh("larry-test", time.Hour)
+
+	ov := syncOverlay(t)
+	stdout := captureStdout(t, func() {
+		if _, _, err := execCmd(t, "test", "--pretend", "sync", "--overlay", ov); err != nil {
+			t.Fatalf("execCmd: %v", err)
+		}
+	})
+	if len(runner.calls) != 0 {
+		t.Errorf("--pretend must make zero podman calls; calls = %v", runner.calls)
+	}
+	if !strings.Contains(stdout, "Would") {
+		t.Errorf("stdout = %q, want 'Would ...' preview", stdout)
+	}
+}
+
+func TestTestSync_UnknownFlagIsError(t *testing.T) {
+	runner := newTestSyncRunner()
+	test.TestRunnerForContainer = runner
+	defer func() { test.TestRunnerForContainer = nil }()
+
+	_, _, err := execCmd(t, "test", "sync", "--bogus")
+	if err == nil {
+		t.Fatal("unknown flag on 'test sync' must be a hard error (strict parsing)")
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("no podman calls expected; calls = %v", runner.calls)
+	}
+}
+
+func TestTestSync_RejectsPackageArg(t *testing.T) {
+	runner := newTestSyncRunner()
+	test.TestRunnerForContainer = runner
+	defer func() { test.TestRunnerForContainer = nil }()
+
+	_, _, err := execCmd(t, "test", "sync", "dev-util/javy")
+	if err == nil {
+		t.Fatal("'test sync <pkg>' must be rejected (sync takes no arguments)")
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("no podman calls expected; calls = %v", runner.calls)
+	}
+}
+
+func TestTestSync_ParentStillRoutesPackage(t *testing.T) {
+	// 'larry test cat/pkg' must still run the parent command, not hit sync.
+	runner := &cmdStubRunner{}
+	test.TestRunnerForTest = runner
+	defer func() { test.TestRunnerForTest = nil }()
+	ov := fixtureOverlay(t, nil, map[string]string{"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n"})
+
+	if _, _, err := execCmd(t, "test", "--compile", "--overlay", ov, "dev-util/javy"); err != nil {
+		t.Fatalf("execCmd: %v", err)
+	}
+	if len(runner.RunWithEnvCalls) != 1 {
+		t.Fatalf("parent routing broken: %d local-mode calls", len(runner.RunWithEnvCalls))
+	}
+}
+
+// testSyncRunner is a CmdRunner with output capture, for container-image
+// tests that stub 'podman image exists' / 'podman image inspect'.
+type testSyncRunner struct {
+	calls []string
+	fail  map[string]error
+	out   map[string]string
+}
+
+func (r *testSyncRunner) Run(name string, args ...string) error {
+	call := name + " " + strings.Join(args, " ")
+	r.calls = append(r.calls, call)
+	key := strings.Join(append([]string{name}, args...), " ")
+	return r.fail[key]
+}
+
+func (r *testSyncRunner) RunWithEnv(env []string, name string, args ...string) error {
+	return r.Run(name, args...)
+}
+
+func (r *testSyncRunner) RunCapture(name string, args ...string) (string, error) {
+	call := name + " " + strings.Join(args, " ")
+	r.calls = append(r.calls, call)
+	key := strings.Join(append([]string{name}, args...), " ")
+	if err := r.fail[key]; err != nil {
+		return "", err
+	}
+	return r.out[key], nil
+}
+
+// captureStdout runs fn while capturing os.Stdout (fmt.Printf output from
+// the sync status messages; execCmd only captures cobra's writers).
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	orig := os.Stdout
+	r, w, _ := os.Pipe()
+	os.Stdout = w
+	fn()
+	_ = w.Close()
+	os.Stdout = orig
+	data, _ := io.ReadAll(r)
+	return string(data)
+}
+
+func newTestSyncRunner() *testSyncRunner {
+	return &testSyncRunner{fail: map[string]error{}, out: map[string]string{}}
+}
+
+func (r *testSyncRunner) markImageFresh(name string, age time.Duration) {
+	key := strings.Join([]string{"podman", "image", "exists", name}, " ")
+	r.fail[key] = nil
+	inspectKey := fmt.Sprintf("podman image inspect --format json %s", name)
+	r.out[inspectKey] = fmt.Sprintf(`[{"Created":%q}]`, time.Now().Add(-age).UTC().Format(time.RFC3339Nano))
 }

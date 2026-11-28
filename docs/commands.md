@@ -402,6 +402,10 @@ larry test dev-python/requests --compile
 # Container test
 larry test dev-python/requests --emerge
 
+# Update the test container image (rebuild if absent or older than 24 h)
+larry test sync
+larry test sync --force
+
 # Pretend mode
 larry test dev-python/requests --emerge --pretend
 

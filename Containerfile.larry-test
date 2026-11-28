@@ -39,10 +39,37 @@ RUN mkdir -p /etc/portage/repos.conf \
 RUN printf '[guru]\nlocation = /var/db/repos/guru\nsync-type = git\nsync-uri = https://github.com/gentoo-mirror/guru.git\n' \
     > /etc/portage/repos.conf/guru.conf
 
-# Sync the gentoo tree first (rsync, no git needed)
-RUN emaint sync -r gentoo
+# Optional: sync ::gentoo through the host's own sync configuration (e.g. a
+# local git mirror). larry passes both args when it detects a host source;
+# when unset, the stage3 default (public rsync) applies.
+ARG GENTOO_SYNC_TYPE=""
+ARG GENTOO_SYNC_URI=""
+RUN if [ -n "$GENTOO_SYNC_TYPE" ] && [ -n "$GENTOO_SYNC_URI" ]; then \
+      mkdir -p /etc/portage/repos.conf && \
+      printf '[gentoo]\nlocation = /var/db/repos/gentoo\nsync-type = %s\nsync-uri = %s\n' \
+        "$GENTOO_SYNC_TYPE" "$GENTOO_SYNC_URI" \
+        > /etc/portage/repos.conf/gentoo.conf; \
+  fi
 
-# Binpkg trust, install git, then sync guru
+# The stage3 image has no git, and emerge cannot run before the first sync
+# (invalid profile), so a git sync borrows the host's git binary: larry
+# stages it in the build context as 'host-git'. The wildcard COPY is a no-op
+# when the file is absent (rsync / default builds).
+COPY host-git* /tmp/larry-donor/
+
+# Sync the gentoo tree. For git syncs, install the donated host git first
+# (it stays for the guru sync; portage's own git lands right after).
+RUN if [ "$GENTOO_SYNC_TYPE" = "git" ]; then \
+      if [ ! -f /tmp/larry-donor/host-git ]; then \
+        echo "GENTOO_SYNC_TYPE=git but no host git binary was donated (host-git missing from the build context)" >&2; \
+        exit 1; \
+      fi; \
+      install -m 0755 /tmp/larry-donor/host-git /usr/local/bin/git; \
+    fi \
+ && rm -rf /tmp/larry-donor \
+ && emaint sync -r gentoo
+
+# Binpkg trust, install git via portage, then sync guru
 RUN getuto && emerge -1q dev-vcs/git && emaint sync -r guru
 
 WORKDIR /var/db/repos/$REPO
