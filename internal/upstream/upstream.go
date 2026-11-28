@@ -490,6 +490,24 @@ func ResolveRemoteId(ei *ebuild.EbuildInfo, providerType string) (*remoteid.Remo
 	}
 }
 
+// homepageURL extracts a single-line URL from a (possibly multi-line) HOMEPAGE
+// value. Table cells and OSC-8 hyperlinks must never contain newlines.
+func homepageURL(raw string) string {
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "http://") || strings.HasPrefix(line, "https://") {
+			return line
+		}
+	}
+	// No URL line found — fall back to the first non-empty line.
+	for _, line := range strings.Split(raw, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
 // resolveSourceLabel builds a short source label like "GitHub:owner/repo" or "PyPI:name".
 // Uses the Label* constants so the producer and glyph matcher cannot drift apart.
 func resolveSourceLabel(rid *remoteid.RemoteId) string {
@@ -763,7 +781,7 @@ func resolveOne(
 			Current: eb.PVR,
 			Latest:  "",
 			Status:  StatusManual,
-			Source:  SourceInfo{Label: "vendor", URL: einfo.HOMEPAGE},
+			Source:  SourceInfo{Label: "vendor", URL: homepageURL(einfo.HOMEPAGE)},
 			Depth:   depth,
 		}
 	}
@@ -1112,7 +1130,7 @@ func planEntry(n checkNode) PlanEntry {
 		return entry
 	}
 	if id.resOpts != nil && !id.resOpts.Check {
-		entry.Source = SourceInfo{Label: "vendor", URL: id.einfo.HOMEPAGE}
+		entry.Source = SourceInfo{Label: "vendor", URL: homepageURL(id.einfo.HOMEPAGE)}
 		return entry
 	}
 	if id.rid != nil {

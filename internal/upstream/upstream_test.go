@@ -1283,6 +1283,68 @@ SLOT="0"
 	}
 }
 
+// TestResolveOne_ManualCheckMultilineHomepage guards against the table-breaking
+// case: ebuilds with a multi-line HOMEPAGE (e.g. media-libs/skia) must produce
+// a single-line Source.URL, or the rendered row and OSC-8 hyperlink contain a
+// newline.
+func TestResolveOne_ManualCheckMultilineHomepage(t *testing.T) {
+	overlay := setupTestOverlay(t)
+	writeEbuild(t, overlay, "media-libs/skiacopy/skiacopy-148.ebuild", `EAPI=8
+DESCRIPTION="Graphics engine"
+HOMEPAGE="
+	https://skia.org
+	https://github.com/google/skia
+"
+SRC_URI="https://github.com/google/skia/archive/e7c90ecc.tar.gz"
+LICENSE="BSD"
+SLOT="0"
+`)
+	cfgDir := filepath.Join(overlay, "media-libs", "skiacopy", ".larry")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte("upstream:\n  check: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := provider.NewProviderRegistry()
+	results, err := RunWithTargets(RunOptions{OverlayDir: overlay, Registry: reg, Fresh: true})
+	if err != nil {
+		t.Fatalf("RunWithTargets: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
+	}
+	r := results[0]
+	if r.Status != StatusManual {
+		t.Fatalf("status = %v, want %v", r.Status, StatusManual)
+	}
+	if strings.ContainsRune(r.Source.URL, '\n') {
+		t.Errorf("Source.URL = %q must not contain a newline", r.Source.URL)
+	}
+	if r.Source.URL != "https://skia.org" {
+		t.Errorf("Source.URL = %q, want the first HOMEPAGE URL", r.Source.URL)
+	}
+}
+
+func TestHomepageURL(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"https://single.example", "https://single.example"},
+		{"\n\thttps://skia.org\n\thttps://github.com/google/skia\n", "https://skia.org"},
+		{"https://a.example\nhttps://b.example", "https://a.example"},
+		{"\n\twww.plain.example\n", "www.plain.example"},
+		{"", ""},
+	}
+	for _, tc := range tests {
+		if got := homepageURL(tc.in); got != tc.want {
+			t.Errorf("homepageURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func progressOverlay(t *testing.T) string {
 	t.Helper()
 	overlay := setupTestOverlay(t)
