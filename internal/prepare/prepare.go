@@ -316,13 +316,14 @@ func prepareGeneric(ei *ebuild.EbuildInfo, cfg *PrepareConfig) error {
 	}
 	defer func() { _ = os.Remove(ei.Path + ".bak") }() // best-effort cleanup
 
-	// Run manifest
+	// Run manifest. The Prefetch hook dry-runs any PATCHES entries first:
+	// on failure runManifest restores the Manifest, so the abort is clean.
 	req := manifestRequest{
 		Overlay:    cfg.Overlay,
 		CatPkg:     ei.Category + "/" + ei.PN(),
 		Distdir:    cfg.Distdir,
 		EbuildPath: ei.Path,
-		Prefetch:   nil,
+		Prefetch:   patchCheckPrefetch(ei, cfg),
 	}
 	cfg.report(ProgressEvent{Kind: ProgressStep, Package: ei.Category + "/" + ei.Pkg, Step: "manifest"})
 	if err := runManifest(req); err != nil {
@@ -559,12 +560,14 @@ func runCustomPrepare(ei *ebuild.EbuildInfo, scriptPath string, cfg *PrepareConf
 	// The single-ebuild target makes pkgdev manifest merge into the
 	// existing Manifest; runManifest falls back to a full package
 	// regeneration when the Manifest holds stale entries.
+	// Prefetch dry-runs the PATCHES (post-script ebuild content is what
+	// matters for the primary source; see PatchCheck).
 	req := manifestRequest{
 		Overlay:    cfg.Overlay,
 		CatPkg:     ei.Category + "/" + ei.PN(),
 		Distdir:    cfg.Distdir,
 		EbuildPath: ei.Path,
-		Prefetch:   nil,
+		Prefetch:   patchCheckPrefetch(ei, cfg),
 	}
 	cfg.report(ProgressEvent{Kind: ProgressStep, Package: pkgName, Step: "manifest"})
 	if err := runManifest(req); err != nil {

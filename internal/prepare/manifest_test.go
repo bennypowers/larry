@@ -45,6 +45,12 @@ func TestRunManifest_TargetsCategoryPackage(t *testing.T) {
 	if err := os.WriteFile(eb, []byte("EAPI=8\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// Pre-existing Manifest with a FILES entry for the target ebuild.
+	if err := os.WriteFile(filepath.Join(overlay, "dev-util", "foo", "Manifest"), []byte(
+		"FILES foo-1.0.ebuild\nDIST foo-1.0.tar.gz 10 BLAKE2B aa SHA512 bb\n",
+	), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	rec := newRecorder()
 	orig := ManifestRunner
@@ -52,7 +58,7 @@ func TestRunManifest_TargetsCategoryPackage(t *testing.T) {
 		rec.record(bin, args, dir, env)
 		// Write back both DIST lines (simulating real pkgdev)
 		_ = os.WriteFile(filepath.Join(overlay, "dev-util", "foo", "Manifest"), []byte(
-			"DIST foo-1.0.tar.gz 10 BLAKE2B aa SHA512 bb\n",
+			"FILES foo-1.0.ebuild\nDIST foo-1.0.tar.gz 10 BLAKE2B aa SHA512 bb\n",
 		), 0644) //nolint:errcheck // callback; test verifies via runManifest return
 		return nil
 	}
@@ -103,10 +109,12 @@ func TestRunManifest_SiblingVersionsSurvive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Pre-existing manifest with both versions.
+	// Pre-existing manifest with both versions (FILES entries so the single
+	// ebuild target is kept by the unmanifested-target check).
 	manifestPath := filepath.Join(overlay, "dev-util", "foo", "Manifest")
 	if err := os.WriteFile(manifestPath, []byte(
-		"DIST foo-1.0.tar.gz 10 BLAKE2B aa SHA512 bb\n"+
+		"FILES foo-1.0.ebuild\n"+
+			"DIST foo-1.0.tar.gz 10 BLAKE2B aa SHA512 bb\n"+
 			"DIST foo-2.0.tar.gz 20 BLAKE2B cc SHA512 dd\n",
 	), 0644); err != nil {
 		t.Fatal(err)
@@ -144,6 +152,95 @@ func TestRunManifest_SiblingVersionsSurvive(t *testing.T) {
 	both := strings.Contains(string(data), "foo-1.0.tar.gz") && strings.Contains(string(data), "foo-2.0.tar.gz")
 	if !both {
 		t.Errorf("Manifest after run:\n%s\nExpected both sibling versions", string(data))
+	}
+}
+
+func TestRunManifest_MissingFilesEntryForcesFullPackage(t *testing.T) {
+	// pkgdev's freshness check treats an ebuild with no FILES line in the
+	// Manifest as "up to date" and silently does nothing (observed with
+	// pkgdev 0.2.19 on a Manifest with zero FILES lines). larry must detect
+	// the unmanifested target itself and force a full package run.
+	overlay := t.TempDir()
+	dd := filepath.Join(t.TempDir(), "dd")
+	eb := filepath.Join(overlay, "dev-util", "foo", "foo-2.0.ebuild")
+	if err := os.MkdirAll(filepath.Dir(eb), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(eb, []byte("EAPI=8\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Manifest with DIST lines but no FILES line for foo-2.0.ebuild.
+	manifestPath := filepath.Join(overlay, "dev-util", "foo", "Manifest")
+	if err := os.WriteFile(manifestPath, []byte(
+		"DIST foo-1.0.tar.gz 10 BLAKE2B aa SHA512 bb\n",
+	), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := newRecorder()
+	orig := ManifestRunner
+	ManifestRunner = func(bin string, args []string, dir string, env []string) error {
+		rec.record(bin, args, dir, env)
+		_ = os.WriteFile(manifestPath, []byte(
+			"FILES foo-2.0.ebuild\nDIST foo-1.0.tar.gz 10 BLAKE2B aa SHA512 bb\n",
+		), 0644) //nolint:errcheck // callback; test verifies via runManifest return
+		return nil
+	}
+	t.Cleanup(func() { ManifestRunner = orig })
+
+	err := runManifest(manifestRequest{
+		Overlay:    overlay,
+		CatPkg:     "dev-util/foo",
+		Distdir:    dd,
+		EbuildPath: eb,
+		Prefetch:   nil,
+	})
+	if err != nil {
+		t.Fatalf("runManifest: %v", err)
+	}
+	if rec.calls[0].args[3] != "dev-util/foo" {
+		t.Errorf("target arg = %q, want full package \"dev-util/foo\"", rec.calls[0].args[3])
+	}
+}
+
+func TestRunManifest_FilesEntryPresentKeepsEbuildTarget(t *testing.T) {
+	overlay := t.TempDir()
+	dd := filepath.Join(t.TempDir(), "dd")
+	eb := filepath.Join(overlay, "dev-util", "foo", "foo-2.0.ebuild")
+	if err := os.MkdirAll(filepath.Dir(eb), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(eb, []byte("EAPI=8\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(overlay, "dev-util", "foo", "Manifest")
+	if err := os.WriteFile(manifestPath, []byte(
+		"FILES foo-2.0.ebuild\nDIST foo-1.0.tar.gz 10 BLAKE2B aa SHA512 bb\n",
+	), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := newRecorder()
+	orig := ManifestRunner
+	ManifestRunner = func(bin string, args []string, dir string, env []string) error {
+		rec.record(bin, args, dir, env)
+		return nil
+	}
+	t.Cleanup(func() { ManifestRunner = orig })
+
+	err := runManifest(manifestRequest{
+		Overlay:    overlay,
+		CatPkg:     "dev-util/foo",
+		Distdir:    dd,
+		EbuildPath: eb,
+		Prefetch:   nil,
+	})
+	if err != nil {
+		t.Fatalf("runManifest: %v", err)
+	}
+	if rec.calls[0].args[3] != eb {
+		t.Errorf("target arg = %q, want the ebuild path (FILES entry exists)", rec.calls[0].args[3])
 	}
 }
 

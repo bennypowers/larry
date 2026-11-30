@@ -887,6 +887,17 @@ func TestPrepareGo_ManifestTargetsCatPkg(t *testing.T) {
 	overlay := filepath.Join(tmpDir, "overlay")
 	distDir := t.TempDir()
 
+	// Pre-existing Manifest with a FILES entry for the target ebuild, so the
+	// unmanifested-target check keeps the single-ebuild target under test.
+	if err := os.MkdirAll(filepath.Dir(ei.Path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(ei.Path), "Manifest"), []byte(
+		"FILES "+filepath.Base(ei.Path)+"\n",
+	), 0644); err != nil {
+		t.Fatal(err)
+	}
+
 	var manifestArg string
 	origManifestRunner := ManifestRunner
 	ManifestRunner = func(bin string, args []string, dir string, env []string) error {

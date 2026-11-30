@@ -209,7 +209,7 @@ func npmPrepare(ei *ebuild.EbuildInfo, cfg *PrepareConfig) (retErr error) {
 		Distdir:    distDir,
 		EbuildPath: ei.Path,
 		Distfiles:  distfileNames,
-		Prefetch:   npmPrefetchPackage,
+		Prefetch:   composePrefetch(patchCheckPrefetch(ei, cfg), npmPrefetchPackage),
 	}); err != nil {
 		_ = Restore(ei.Path) // best-effort recovery after failure
 		return fmt.Errorf("npm: manifest: %w", err)

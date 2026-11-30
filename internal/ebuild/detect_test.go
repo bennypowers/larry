@@ -21,7 +21,7 @@ func fixture(t *testing.T, name string) string {
 func buildInfo(raw string) *EbuildInfo {
 	return &EbuildInfo{
 		Raw:     raw,
-		SRC_URI: extractVar(raw, "SRC_URI"),
+		SRC_URI: ExtractVar(raw, "SRC_URI"),
 		Inherit: ParseInherit(raw),
 	}
 }

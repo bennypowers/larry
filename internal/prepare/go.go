@@ -157,7 +157,7 @@ func PrepareGo(ei *ebuild.EbuildInfo, cfg *PrepareConfig) (retErr error) {
 		CatPkg:     catPkg,
 		Distdir:    distDir,
 		EbuildPath: ei.Path,
-		Prefetch:   nil,
+		Prefetch:   patchCheckPrefetch(ei, cfg),
 	}); err != nil {
 		return fmt.Errorf("go: pkgdev manifest: %w", err)
 	}

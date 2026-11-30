@@ -207,6 +207,27 @@ func fileSHA512Hex(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// manifestLacksFilesEntry reports whether an EXISTING Manifest has no FILES
+// line for the target ebuild. pkgdev's freshness check treats such an
+// ebuild as "up to date" and silently does nothing (observed with pkgdev
+// 0.2.19: a Manifest with zero FILES lines passes its own check), so larry
+// must detect the condition and force a full package regeneration. A missing
+// Manifest is NOT a trigger: pkgdev creates a fresh one correctly.
+func manifestLacksFilesEntry(manifestPath, ebuildPath string) bool {
+	name := filepath.Base(ebuildPath)
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return false // no Manifest — pkgdev will create one for the target
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "FILES" && fields[1] == name {
+			return false
+		}
+	}
+	return true
+}
+
 // runManifest executes pkgdev manifest (or ebuild digest) for a category/package target.
 func runManifest(req manifestRequest) error {
 	if req.Distdir == "" {
@@ -247,6 +268,13 @@ func runManifest(req manifestRequest) error {
 	// Manifest first — pkgdev then rebuilds it from all ebuilds in the package.
 	if req.EbuildPath != "" && manifestEntriesStale(manifestPath, req.Distdir) {
 		output.Debug("manifest: stale entries for target ebuild, forcing full package regeneration")
+		req.EbuildPath = ""
+	}
+
+	// A target ebuild with no FILES entry is a no-op for pkgdev (see
+	// manifestLacksFilesEntry) — same remedy: full package regeneration.
+	if req.EbuildPath != "" && manifestLacksFilesEntry(manifestPath, req.EbuildPath) {
+		output.Debug("manifest: no FILES entry for target ebuild, forcing full package regeneration")
 		req.EbuildPath = ""
 	}
 

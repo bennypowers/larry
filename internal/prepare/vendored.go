@@ -398,7 +398,7 @@ func PrepareVendored(ei *ebuild.EbuildInfo, cfg *PrepareConfig) error {
 		CatPkg:     ei.Category + "/" + ei.PN(),
 		Distdir:    distdir,
 		EbuildPath: ei.Path,
-		Prefetch:   nil,
+		Prefetch:   patchCheckPrefetch(ei, cfg),
 	})
 }
 

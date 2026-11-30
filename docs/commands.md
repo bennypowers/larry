@@ -283,6 +283,17 @@ Runs the appropriate pipeline based on the ebuild's `INHERIT` line:
 | `vendor` | Download vendor tarball from SRC_URI |
 | (none) | Generic: manifest only (no pipeline) |
 
+#### Patch dry-run
+
+For any ebuild with a `PATCHES` list, prepare dry-runs every patch against
+the unpacked primary source (git-format patches via `git apply --check -p1`,
+all others via `patch -p1 --dry-run`) **before** the Manifest is touched. A
+non-applying patch aborts prepare with the failing patches named — so `larry
+bump` fails before committing. Skipped (with a warning where relevant) when
+there is no `PATCHES`, for live `9999` ebuilds, when the primary source
+cannot be resolved from `SRC_URI`, or when `.larry/config.yaml` sets
+`patch_check: false`.
+
 #### Escape hatch: `.larry/prepare.sh`
 
 Any package type can be handled by placing an executable `.larry/prepare.sh`

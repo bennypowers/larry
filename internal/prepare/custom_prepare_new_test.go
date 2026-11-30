@@ -49,7 +49,7 @@ func fixtureCustomPrepare(t *testing.T, scriptBody string) (ebuildPath, pkgDir s
 		// Write a valid Manifest so verifyManifestValid passes.
 		manifestPath := filepath.Join(pkgDir, "Manifest")
 		_ = os.WriteFile(manifestPath, []byte(
-			"DIST foo-1.0.0.tar.gz 10 BLAKE2B aa SHA512 bb\n",
+			"FILES foo-1.0.0.ebuild\nDIST foo-1.0.0.tar.gz 10 BLAKE2B aa SHA512 bb\n",
 		), 0644) // best-effort; goroutine callback may outlive the test
 		return nil
 	}
@@ -71,7 +71,7 @@ func TestCustomPrepare_RunsManifest(t *testing.T) {
 		rec.record(bin, args, dir, env)
 		// Write valid Manifest.
 		_ = os.WriteFile(filepath.Join(filepath.Dir(ebuildPath), "Manifest"), []byte(
-			"DIST foo-1.0.0.tar.gz 10 BLAKE2B aa SHA512 bb\n",
+			"FILES foo-1.0.0.ebuild\nDIST foo-1.0.0.tar.gz 10 BLAKE2B aa SHA512 bb\n",
 		), 0644) // best-effort; goroutine callback may outlive the test
 		return nil
 	}
@@ -477,7 +477,8 @@ func TestCustomPrepare_MatchingManifestKeepsEbuildTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha512.Sum512(data)
-	manifestLine := fmt.Sprintf("DIST foo-1.0.0.tar.gz %d BLAKE2B aa SHA512 %x\n", len(data), sum)
+	manifestLine := "FILES foo-1.0.0.ebuild\n" +
+		fmt.Sprintf("DIST foo-1.0.0.tar.gz %d BLAKE2B aa SHA512 %x\n", len(data), sum)
 	if err := os.WriteFile(filepath.Join(pkgDir, "Manifest"), []byte(manifestLine), 0o644); err != nil {
 		t.Fatal(err)
 	}

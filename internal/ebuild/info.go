@@ -164,8 +164,8 @@ func ParseEbuildFromFile(path string) (*EbuildInfo, error) {
 
 	info := &EbuildInfo{
 		Path:     path,
-		SRC_URI:  extractVar(content, "SRC_URI"),
-		HOMEPAGE: extractVar(content, "HOMEPAGE"),
+		SRC_URI:  ExtractVar(content, "SRC_URI"),
+		HOMEPAGE: ExtractVar(content, "HOMEPAGE"),
 	}
 
 	// Derive category and PN from path
@@ -178,21 +178,21 @@ func ParseEbuildFromFile(path string) (*EbuildInfo, error) {
 	}
 
 	// Extract PN from file or derive from filename
-	if pn := extractVar(content, "PN"); pn != "" {
+	if pn := ExtractVar(content, "PN"); pn != "" {
 		info.Pkg = pn
 	} else if pe != nil {
 		info.Pkg = pe.PN
 	}
 
 	// Extract PV from file or derive from filename
-	if pv := extractVar(content, "PV"); pv != "" {
+	if pv := ExtractVar(content, "PV"); pv != "" {
 		info.PVVal = pv
 	} else if pe != nil {
 		info.PVVal = pe.PV
 	}
 
 	// Extract P if present
-	if p := extractVar(content, "P"); p != "" {
+	if p := ExtractVar(content, "P"); p != "" {
 		info.PVal = p
 	}
 
@@ -204,10 +204,12 @@ func ParseEbuildFromFile(path string) (*EbuildInfo, error) {
 	return info, nil
 }
 
-// extractVar extracts a variable value from ebuild content.
+// ExtractVar extracts a variable value from ebuild content. This is the
+// shared variable extractor — callers in other packages use it instead of
+// rolling their own line scanners.
 // Only matches variables at the start of a line (after optional whitespace).
 // Handles both single-line and multi-line quoted values (e.g., SRC_URI="...").
-func extractVar(content, name string) string {
+func ExtractVar(content, name string) string {
 	lines := strings.Split(content, "\n")
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)

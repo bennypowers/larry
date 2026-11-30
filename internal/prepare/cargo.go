@@ -99,7 +99,7 @@ func PrepareCargo(ei *ebuild.EbuildInfo, cfg *PrepareConfig) error {
 		CatPkg:     ei.Category + "/" + ei.PN(),
 		Distdir:    cfg.Distdir,
 		EbuildPath: ei.Path,
-		Prefetch:   cargoPrefetchPackage,
+		Prefetch:   composePrefetch(patchCheckPrefetch(ei, cfg), cargoPrefetchPackage),
 	}); err != nil {
 		return fmt.Errorf("cargo: manifest: %w", err)
 	}

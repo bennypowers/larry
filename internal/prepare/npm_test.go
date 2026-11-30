@@ -659,7 +659,7 @@ SRC_URI="https://registry.npmjs.org/${MY_NPM_SCOPE}/${PN}/-/${P}.tgz -> ${P}.tgz
 	// genuinely stale Manifest now triggers a full regeneration, which
 	// would drop this file.
 	depsContent := []byte("placeholder") // written by the stubbed archiver
-	manifest := "" +
+	manifest := "FILES my-pkg-1.0.0.ebuild\n" +
 		fmt.Sprintf("DIST my-pkg-1.0.0.tgz %d BLAKE2B abc SHA512 %s\n", len(tarballContent), sha512Hex(tarballContent)) +
 		fmt.Sprintf("DIST my-pkg-1.0.0-deps.tar.xz %d BLAKE2B abc SHA512 %s\n", len(depsContent), sha512Hex(depsContent)) +
 		fmt.Sprintf("DIST webui-1.0.0.tgz %d BLAKE2B abc SHA512 %s\n", len(tarballContent), sha512Hex(tarballContent))

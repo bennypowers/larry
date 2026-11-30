@@ -38,7 +38,11 @@ type Config struct {
 	TypeOverride          string              `yaml:"type_override,omitempty"`
 	VendorDirs            map[string][]string `yaml:"vendor_dirs,omitempty"`
 	CleanupOrphanedAssets bool                `yaml:"cleanup_orphaned_assets,omitempty"`
-	Upstream              *UpstreamConfig     `yaml:"upstream,omitempty"`
+	// PatchCheck controls the prepare-time patch dry-run. nil (absent) =
+	// enabled; set `patch_check: false` for packages whose patches do not
+	// apply to the primary source tree.
+	PatchCheck *bool           `yaml:"patch_check,omitempty"`
+	Upstream   *UpstreamConfig `yaml:"upstream,omitempty"`
 	// CustomPrepareScript is an optional override for the relative path
 	// (from the package dir) of the custom prepare script.  Empty means
 	// use the default <pkg>/.larry/prepare.sh.

@@ -39,6 +39,18 @@ Phase 2 is therefore **parity and correctness**, not new surface area.
 
 ## Next up
 
+Plan 39 (ladybird turn-key) ✅ done: generic **patch dry-run** step in
+`prepare` (runs as the existing `Prefetch` hook — zero side effects on
+failure: Manifest restored, ebuild rolled back, bump aborts pre-commit), plus
+the overlay-side ladybird work: unversioned patch files, `LADYBIRD_COMMIT`
+deleted (tag is the identity — this is a tagged-alpha ebuild, not a nightly),
+and a real `.larry/prepare.sh` that re-derives `LLVM_LIBC_PV`/`WUFFS_PV` from
+the tag and ensures the crates/llvm-libc release assets exist. Acceptance
+1–3 verified 2026-11-30 (positive no-op prepare, negative corrupted-patch
+abort with ebuild+Manifest byte-identical); acceptance 4 (next upstream tag +
+`larry test --emerge`) is the standing human gate. See
+`plan/39-PLAN-LADYBIRD-TURNKEY.md`.
+
 Plan 38 (test) ✅ done: `test --emerge` rebuilds the container image when it
 is older than 24 h (netiquette), the image syncs `::gentoo` through the
 host's repo config (local git mirror — stage3 has no git and emerge can't
@@ -143,6 +155,8 @@ stated acceptance check. Respect preconditions — the first four unblock the re
   once (P2), reduce ebuild reads (P3), cache variable maps (P5), minor polish (P6–P10)
 - [x] `36-PLAN-TUI-SORT-AND-BUMP-STATUS.md` - Upstream TUI: startup sort (needs-update first), in-place bump status update, `s` sort keybinding cycling actionable/status/name↑/name↓. | upstream TUI |
 - [x] `37-PLAN-TUI-MULTI-BUMP.md` - TUI `v` multi-select: combined multi-package bump, one commit, rollback on any failure, suggested commit message with edit dialog (textinput + $EDITOR). `larry bump pkg1 pkg2 ...` CLI mode. | 36 |
+- [x] `38-PLAN-TEST-EMERGE-IMAGE-UPDATE.md` - `test --emerge` image freshness (24 h netiquette), host-repo sync source detection, `larry test sync [--force]`. | 27a, 27b |
+- [x] `39-PLAN-LADYBIRD-TURNKEY.md` - Patch dry-run step (Prefetch hook, `ebuild.ExtractPatches`, epatch-matching `-p1` dry-runs, `patch_check` opt-out); ladybird overlay: unversioned patches, tag-only identity, pin re-derivation + asset re-hosting in `.larry/prepare.sh`. | 21, 22a, 25a, 38 |
 
 
 ## Module structure

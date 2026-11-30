@@ -28,6 +28,22 @@ settings are applied:
 | `type_override`         | string    | Forces package type (overrides auto-detection)   |
 | `vendor_dirs`           | map/array | Maps pkg names to vendored source subdirectories |
 | `cleanup_orphaned_assets` | bool    | Removes orphaned GitHub assets on failure        |
+| `patch_check`           | bool      | Set `false` to disable the patch dry-run         |
+
+### Patch Dry-Run
+
+Before the Manifest is generated, every entry of the ebuild's `PATCHES` list
+is dry-run against the unpacked primary source: git-format patches use
+`git apply --check -p1`, everything else `patch -p1 --dry-run` (matching
+epatch's behaviour). A patch that would not apply aborts prepare with the
+failing patches named; the existing Manifest is left untouched. `larry bump`
+therefore fails before committing an ebuild whose patches have gone stale.
+
+The primary source is the `SRC_URI` entry named `${P}` (rename targets
+included), falling back to the first tarball. The dry-run is skipped —
+warning where relevant — for ebuilds without `PATCHES`, live `9999` ebuilds,
+unresolvable primary sources, and `patch_check: false` in
+`.larry/config.yaml`.
 
 ### Custom Prepare Scripts
 
