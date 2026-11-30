@@ -193,8 +193,15 @@ gh login (`bennypowers`, `repo` scope).
    byte-identical. (Note: corrupting an edge *context* line does NOT fail the
    dry-run — GNU patch's default fuzz 2 absorbs it, same as epatch at build
    time. Deleting-line corruption is the reliable negative.)
-4. **Next upstream tag + `larry test --emerge`** — pending; the standing human
-   gate.
+4. **Next upstream tag** — done 2026-11-30: `larry bump www-client/ladybird`
+   on tag 2026.48.2 completed end-to-end (pins re-derived, crates asset
+   vendored + uploaded, primary + crates in DISTDIR, patches dry-ran clean,
+   Manifest gained the 48.2 DIST entries, commit `8a3d30e`). Two field bugs
+   found and fixed along the way: `cargo vendor` does not accept
+   `--destination` (positional `[path]` only — overlay prepare.sh), and the
+   expander lacked bash's `%`/`%%`/`#`/`##` operators (larry `30359ec`,
+   triggered by `LB_TAG="${PV%-r[0-9]*}"`). `larry test --emerge` remains
+   the standing human gate.
 
 Findings recorded while verifying:
 
