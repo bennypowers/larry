@@ -12,9 +12,9 @@ import (
 
 func TestSRC_URI_Resolve_Npm(t *testing.T) {
 	tests := []struct {
-		input    string
-		wantURI  string
-		wantLen  int
+		input   string
+		wantURI string
+		wantLen int
 	}{
 		{
 			input:   "mirror://npm/some-pkg/some-pkg-1.0.0.tgz",
@@ -366,7 +366,7 @@ func TestSRCURIVars_EmptyVars(t *testing.T) {
 func TestVariableResolution_Nested(t *testing.T) {
 	// Test nested variable expansion: ${MY_VAR="${OTHER}-suffix"}
 	vars := VariableMap{
-		"OTHER": "base",
+		"OTHER":  "base",
 		"MY_VAR": "${OTHER}-suffix",
 	}
 
@@ -379,8 +379,8 @@ func TestVariableResolution_Nested(t *testing.T) {
 
 	// Test with SRC_URI containing nested var
 	info := &EbuildInfo{
-		Pkg:     "my-tool",
-		PVVal:   "1.0",
+		Pkg:   "my-tool",
+		PVVal: "1.0",
 		SRC_URI: `MY_PN="my-${PV}"
 SRC_URI="mirror://npm/${MY_PN}/${MY_PN}-${PV}.tgz"`,
 	}
@@ -533,13 +533,13 @@ func TestResolveMirror_Generic(t *testing.T) {
 
 func TestSplitSRCURI(t *testing.T) {
 	tests := []struct {
-		input    string
-		wantLen  int
+		input   string
+		wantLen int
 	}{
 		{"mirror://npm/pkg/pkg-1.0.tgz", 1},
 		{"mirror://npm/a/a.tgz mirror://npm/b/b.tgz", 2},
 		{"https://example.com/a.tar.gz https://example.com/b.tar.gz",
-2},
+			2},
 		{"  mirror://npm/pkg/pkg-1.0.tgz  ", 1},
 	}
 
@@ -562,10 +562,10 @@ func TestApplyBashManip(t *testing.T) {
 		wantReplace string
 		wantSimple  string
 	}{
-		{"1.2.3", "//./_", "1_2_3", "1.2.3"},   // //./_ replaces all dots
+		{"1.2.3", "//./_", "1_2_3", "1.2.3"},                   // //./_ replaces all dots
 		{"hello world", "// /!", "hello!world", "hello world"}, // // /! replaces spaces
-		{"a/b/c", "//b/X", "a/X/c", "a/b/c"}, // //b/X replaces b with X
-		{"test", "//x/Y", "test", ""},          // no x to replace
+		{"a/b/c", "//b/X", "a/X/c", "a/b/c"},                   // //b/X replaces b with X
+		{"test", "//x/Y", "test", ""},                          // no x to replace
 	}
 
 	for _, tt := range tests {
@@ -582,9 +582,9 @@ func TestApplyBashManip(t *testing.T) {
 
 func TestExtractVarName(t *testing.T) {
 	tests := []struct {
-		input      string
-		wantName   string
-		wantManip  bool
+		input     string
+		wantName  string
+		wantManip bool
 	}{
 		{"PN", "PN", false},
 		{"PV//./_", "PV", true},
@@ -678,8 +678,8 @@ func TestExpandVariables_NoVars(t *testing.T) {
 
 func TestExpandVariables_NestedFixpoint(t *testing.T) {
 	vars := VariableMap{
-		"MY_NPM_NAME":    "widget",
-		"MY_WEBUI_P":     "${MY_NPM_NAME}-0.75.3",
+		"MY_NPM_NAME": "widget",
+		"MY_WEBUI_P":  "${MY_NPM_NAME}-0.75.3",
 	}
 	result := ExpandVariables("mirror://npm/${MY_WEBUI_P}.tgz", vars)
 	want := "mirror://npm/widget-0.75.3.tgz"
@@ -724,8 +724,8 @@ func TestExpandVariables_UnknownVarLeftAlone(t *testing.T) {
 
 func TestExpandVariables_BashManipulation(t *testing.T) {
 	tests := []struct {
-		input       string
-		want        string
+		input string
+		want  string
 	}{
 		{"${PN//-/_}", "fish_lsp"},
 		{"${PN//s/S}", "fiSh-lSp"},
@@ -738,8 +738,8 @@ func TestExpandVariables_BashManipulation(t *testing.T) {
 		{"${MY_PN::x}", "kornia-rs"},
 	}
 	vars := VariableMap{
-		"PN":     "fish-lsp",
-		"MY_PN":  "kornia-rs",
+		"PN":    "fish-lsp",
+		"MY_PN": "kornia-rs",
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
@@ -881,9 +881,9 @@ func TestBuildVariableMap_MultiLineSRCURI(t *testing.T) {
 	multiLine := "\n\tmirror://npm/pkg/pkg-1.0.0.tgz\n"
 
 	vars := VariableMap{
-		"PN":    "pkg",
-		"PV":    "1.0.0",
-		"P":     "pkg-1.0.0",
+		"PN":      "pkg",
+		"PV":      "1.0.0",
+		"P":       "pkg-1.0.0",
 		"SRC_URI": multiLine,
 	}
 
@@ -1154,5 +1154,65 @@ func TestParseSrcUri_RejectsEscapingRenameTarget(t *testing.T) {
 		if !strings.Contains(err.Error(), "escape.tgz") && !strings.Contains(err.Error(), "y.tgz") && !strings.Contains(err.Error(), "..") {
 			t.Errorf("ParseSrcUri(%q) error = %v, want it to name the bad token", input, err)
 		}
+	}
+}
+
+// ---- TestExpandVariables_PrefixSuffixStrip: %/%%/#/## operators (bash
+// parameter expansion). ebuilds are bash; ${PV%-r[0-9]*} must expand. ----
+
+func TestExpandVariables_PrefixSuffixStrip(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		vars  VariableMap
+		want  string
+	}{
+		{"shortest_suffix_strip", "${PV%-r[0-9]*}", VariableMap{"PV": "2026.48.1-r2"}, "2026.48.1"},
+		{"suffix_strip_no_match", "${PV%-r[0-9]*}", VariableMap{"PV": "2026.48.2"}, "2026.48.2"},
+		{"longest_suffix_strip", "${VAR%%-*}", VariableMap{"VAR": "foo-bar-baz"}, "foo"},
+		{"shortest_prefix_strip", "${VAR#v}", VariableMap{"VAR": "value"}, "alue"},
+		{"longest_prefix_strip", "${VAR##*/}", VariableMap{"VAR": "a/b/c.tar.gz"}, "c.tar.gz"},
+		{"prefix_strip_glob", "${VAR#*-}", VariableMap{"VAR": "pkg-1.2.3"}, "1.2.3"},
+		{"suffix_pattern_with_slash", "${VAR%/x/y}", VariableMap{"VAR": "abc/x/y"}, "abc"},
+		{"prefix_pattern_with_colon", "${VAR#*://}", VariableMap{"VAR": "https://ex.org/a"}, "ex.org/a"},
+		{"nested_via_var", "${LB_TAG}.tar.gz", VariableMap{"LB_TAG": "${PV%-r[0-9]*}", "PV": "2026.48.1-r1"}, "2026.48.1.tar.gz"},
+		{"strip_in_url", "tags/${PV%-r[0-9]*}.tar.gz", VariableMap{"PV": "2026.48.1-r2"}, "tags/2026.48.1.tar.gz"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ExpandVariables(tt.input, tt.vars); got != tt.want {
+				t.Errorf("ExpandVariables(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+// ---- TestExtractVarName_OperatorDispatch: the first operator character
+// after the name decides; patterns may contain other operator chars. ----
+
+func TestExtractVarName_OperatorDispatch(t *testing.T) {
+	tests := []struct {
+		input     string
+		wantName  string
+		wantManip bool
+		wantSep   int
+	}{
+		{"PV%-r[0-9]*", "PV", true, 2}, // % before any /
+		{"VAR%%-*", "VAR", true, 3},    // %%
+		{"VAR#v", "VAR", true, 3},      // #
+		{"VAR##*/", "VAR", true, 3},    // ##
+		{"VAR%/x/y", "VAR", true, 3},   // % pattern containing /
+		{"VAR/a%b/c", "VAR", true, 3},  // / first: substitution wins
+		{"VAR//./_", "VAR", true, 3},   // // still substitution
+		{"VAR:1:2", "VAR", true, 3},    // : still substring
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			name, manip, sep := extractVarName(tt.input)
+			if name != tt.wantName || manip != tt.wantManip || sep != tt.wantSep {
+				t.Errorf("extractVarName(%q) = (%q, %v, %d), want (%q, %v, %d)",
+					tt.input, name, manip, sep, tt.wantName, tt.wantManip, tt.wantSep)
+			}
+		})
 	}
 }

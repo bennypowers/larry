@@ -84,14 +84,8 @@ func ExpandVariables(input string, vars VariableMap) string {
 					continue
 				}
 
-				if hasManip && sepIdx >= 0 {
-					manip := inner[sepIdx:]
-					// ${VAR::N} — sepIdx points to second colon, manip = ":N".
-					// Prepend ":" so applyBashManip sees "::N".
-					if sepIdx > 0 && inner[sepIdx-1] == ':' {
-						manip = ":" + manip
-					}
-					val = applyBashManip(val, manip)
+				if hasManip {
+					val = applyBashManip(val, inner[sepIdx:])
 				}
 				result.WriteString(val)
 			} else {
@@ -132,40 +126,116 @@ func ExpandVariables(input string, vars VariableMap) string {
 	return input
 }
 
-// extractVarName extracts the variable name and any bash manipulation from an
-// inner ${...} expression. Order matters: // before /, ::/? before /.
-// Returns (varName, hasManipulation, separatorIndex).
+// extractVarName extracts the variable name and its bash operator from an
+// inner ${...} expression. As in bash, the FIRST operator character after
+// the name decides the operation: %/%% strip a suffix, #/## strip a
+// prefix, // and / substitute, :: and : take a substring, = assigns.
+// Patterns may themselves contain operator characters (${VAR%/x/y} strips
+// the suffix "/x/y"; ${VAR/a%b/c} substitutes), so scanning for the first
+// operator — not for a preferred one — is what keeps them apart.
+// Returns (varName, hasManipulation, operatorIndex); operatorIndex is the
+// position of the first operator character (-1 for plain references).
 func extractVarName(inner string) (varName string, hasManip bool, sepIdx int) {
-	// Check for // replacement (all occurrences)
-	if idx := strings.Index(inner, "//"); idx > 0 {
-		return inner[:idx], true, idx
-	}
-	// Check for :: (first N bytes) or : (offset) — before plain /
-	if idx := strings.Index(inner, ":"); idx > 0 {
-		// Could be ::N (first N bytes) or :N:M (slice from offset)
-		// Verify the : is followed by another : or a digit
-		if idx+1 < len(inner) && (inner[idx+1] == ':' || (inner[idx+1] >= '0' && inner[idx+1] <= '9')) {
-			// For ::N, return sepIdx pointing to the SECOND colon so
-			// inner[sepIdx:] = ":N", and the caller will prepend ":" to get "::N".
-			// For :N:M, return sepIdx pointing to the FIRST colon so
-			// inner[sepIdx:] = ":N:M" (no prepend needed).
-			sep := idx
-			if inner[idx+1] == ':' {
-				sep = idx + 1
+	for i := 1; i < len(inner); i++ {
+		switch inner[i] {
+		case '%', '#', '/':
+			return inner[:i], true, i
+		case ':':
+			// A ':' that is neither doubled nor followed by a digit is not
+			// a substring operator; treat the expression as a plain
+			// reference (arithmetic offsets are unsupported).
+			if i+1 < len(inner) && (inner[i+1] == ':' || (inner[i+1] >= '0' && inner[i+1] <= '9')) {
+				return inner[:i], true, i
 			}
-			return inner[:idx], true, sep
+			return inner, false, -1
+		case '=':
+			// ${VAR="value"} — assignment, no manipulation applied.
+			return inner[:i], false, i
 		}
 	}
-	// Check for single / replacement (first occurrence only)
-	if idx := strings.Index(inner, "/"); idx > 0 {
-		return inner[:idx], true, idx
-	}
-	// Check for assignment: ${VAR="value"}
-	if idx := strings.Index(inner, "="); idx > 0 {
-		return inner[:idx], false, idx
-	}
-	// Simple var reference: ${VAR}
 	return inner, false, -1
+}
+
+// globStripSuffix removes the shortest (longest=false) or longest
+// (longest=true) suffix of value that glob-matches pattern, bash-style.
+// Unchanged when nothing matches.
+func globStripSuffix(value, pattern string, longest bool) string {
+	re, err := globToRegexp(pattern)
+	if err != nil {
+		return value
+	}
+	best := -1
+	for k := 1; k <= len(value); k++ {
+		if re.MatchString(value[len(value)-k:]) {
+			best = k
+			if !longest {
+				return value[:len(value)-k]
+			}
+		}
+	}
+	if best < 0 {
+		return value
+	}
+	return value[:len(value)-best]
+}
+
+// globStripPrefix is globStripSuffix for prefixes: ${VAR#pat} / ${VAR##pat}.
+func globStripPrefix(value, pattern string, longest bool) string {
+	re, err := globToRegexp(pattern)
+	if err != nil {
+		return value
+	}
+	best := -1
+	for k := 1; k <= len(value); k++ {
+		if re.MatchString(value[:k]) {
+			best = k
+			if !longest {
+				return value[k:]
+			}
+		}
+	}
+	if best < 0 {
+		return value
+	}
+	return value[best:]
+}
+
+// globToRegexp converts a bash glob pattern to an anchored regexp. Unlike
+// path.Match semantics, * and ? match any byte including '/': ${var%pattern}
+// patterns are not path-constrained, so path.Match is not usable here.
+func globToRegexp(pattern string) (*regexp.Regexp, error) {
+	var sb strings.Builder
+	sb.WriteString(`^`)
+	for i := 0; i < len(pattern); i++ {
+		switch c := pattern[i]; c {
+		case '*':
+			sb.WriteString(`.*`)
+		case '?':
+			sb.WriteByte('.')
+		case '[':
+			j := i + 1
+			if j < len(pattern) && pattern[j] == '!' {
+				// bash negation [!...] — regexp uses [^...]
+				sb.WriteString(`[^`)
+				j++
+			} else {
+				sb.WriteByte('[')
+			}
+			for j < len(pattern) && pattern[j] != ']' {
+				sb.WriteString(regexp.QuoteMeta(string(pattern[j])))
+				j++
+			}
+			if j >= len(pattern) {
+				return nil, fmt.Errorf("unterminated character class in glob %q", pattern)
+			}
+			sb.WriteByte(']')
+			i = j
+		default:
+			sb.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	sb.WriteByte('$')
+	return regexp.Compile(sb.String())
 }
 
 // parseIntOrDefault parses a decimal string as an int, returning 0 if non-numeric.
@@ -184,6 +254,24 @@ func parseIntOrDefault(s string) int {
 // applyBashManip applies bash-style string manipulation from a ${VAR} inner expression.
 // The manip string is everything after the operator (/, //, :, or ::) inside ${...}.
 func applyBashManip(value, manip string) string {
+	// Suffix strip: ${VAR%pat} (shortest) / ${VAR%%pat} (longest).
+	if manip[0] == '%' {
+		pattern := manip[1:]
+		longest := strings.HasPrefix(manip, "%%")
+		if longest {
+			pattern = manip[2:]
+		}
+		return globStripSuffix(value, pattern, longest)
+	}
+	// Prefix strip: ${VAR#pat} (shortest) / ${VAR##pat} (longest).
+	if manip[0] == '#' {
+		pattern := manip[1:]
+		longest := strings.HasPrefix(manip, "##")
+		if longest {
+			pattern = manip[2:]
+		}
+		return globStripPrefix(value, pattern, longest)
+	}
 	// Check for :: (byte slice from start): ${VAR::N}
 	if strings.HasPrefix(manip, "::") {
 		n := parseIntOrDefault(manip[2:])
