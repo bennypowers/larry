@@ -1378,3 +1378,107 @@ func TestUpstreamModel_SeededRefreshErrorKeepsResults(t *testing.T) {
 		t.Errorf("Err() = %v, want nil: a failed refresh is not a fatal error", m.Err())
 	}
 }
+
+// ---- Actions queue while another runs; cursor stays unblocked ----
+
+func TestUpstreamModel_NavigateWhileActionRunning(t *testing.T) {
+	release := make(chan struct{})
+	m := actionModel(t, UpstreamActions{Bump: func(context.Context, string,
+		func(string), func(ActionProgress)) error {
+		<-release
+		return nil
+	}})
+	key(t, m, 'b')
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	key(t, m, 'j')
+	if m.Selected() != 1 {
+		t.Errorf("cursor = %d while an action runs, want 1", m.Selected())
+	}
+	key(t, m, 'k')
+	if m.Selected() != 0 {
+		t.Errorf("cursor = %d after k, want 0", m.Selected())
+	}
+	close(release)
+	if cmd != nil {
+		_ = cmd() // deliver the done event; not under test here
+	}
+}
+
+func TestUpstreamModel_QueuesActionWhileRunning(t *testing.T) {
+	release := make(chan struct{})
+	var preparedPkg string
+	m := actionModel(t, UpstreamActions{
+		Bump: func(context.Context, string, func(string), func(ActionProgress)) error {
+			<-release
+			return nil
+		},
+		Prepare: func(_ context.Context, pkg string, _ func(string), _ func(ActionProgress)) error {
+			preparedPkg = pkg
+			return nil
+		},
+	})
+	key(t, m, 'b')
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+
+	// Queue a prepare for the second row while the bump runs; the cursor
+	// moves there, proving navigation is unblocked.
+	key(t, m, 'j')
+	key(t, m, 'p')
+	if !strings.Contains(m.View(), "1 queued") {
+		t.Errorf("footer missing the queue indicator:\n%s", m.View())
+	}
+
+	close(release)
+	if cmd != nil {
+		_, _ = m.Update(cmd()) // deliver the bump's done event
+	}
+	// The bump is done; the queued prepare takes the floor through the
+	// confirmation flow, targeted at the package queued. One j lands on the
+	// second actionable row (sampleResults sorts alpha, broken, dep).
+	view := m.View()
+	if !strings.Contains(view, "Run prepare for dev-util/broken") {
+		t.Errorf("queued action did not reach confirmation:\n%s", view)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	for cmd != nil {
+		msg := cmd()
+		if msg == nil {
+			break
+		}
+		if _, batch := msg.(tea.BatchMsg); batch {
+			break
+		}
+		_, cmd = m.Update(msg)
+	}
+	if preparedPkg != "dev-util/broken" {
+		t.Errorf("queued prepare ran for %q, want dev-util/broken", preparedPkg)
+	}
+}
+
+// Cancelling the running action drops the whole queue.
+func TestUpstreamModel_EscCancelWhileRunningDropsQueue(t *testing.T) {
+	release := make(chan struct{})
+	m := actionModel(t, UpstreamActions{
+		Bump: func(context.Context, string, func(string), func(ActionProgress)) error {
+			<-release
+			return nil
+		},
+		Prepare: func(context.Context, string, func(string), func(ActionProgress)) error {
+			t.Error("queued prepare ran after the running action was cancelled")
+			return nil
+		},
+	})
+	key(t, m, 'b')
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	key(t, m, 'p') // queue
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	close(release)
+	if cmd != nil {
+		// The cancelled run's events are invalid (actionSeq bumped); the
+		// queue must be empty, so nothing new may start.
+		_ = cmd()
+	}
+	if strings.Contains(m.View(), "Run prepare") {
+		t.Errorf("queue survived the cancel:\n%s", m.View())
+	}
+}

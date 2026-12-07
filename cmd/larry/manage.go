@@ -60,6 +60,10 @@ a child, so behaviour matches the standalone commands.
 The session opens with the previous check's cached results and refreshes
 them in the background; rows update in place as new answers arrive.
 
+While an action runs, the cursor stays free: press b/p/t to queue more
+actions. They run one at a time, in order, each through the confirmation
+flow.
+
 Requires a terminal. For scripted or piped use, run 'larry upstream'.`,
 	Example: `  larry manage
   larry manage dev-util/cem

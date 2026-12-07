@@ -21,6 +21,10 @@ cache directory, and refreshes them in the background; rows update in place
 as new answers arrive. A failed refresh keeps the cached table with an error
 line.
 
+While an action runs the cursor stays free: **b**/**p**/**t** queue further
+actions, which run one at a time in order, each through the confirmation
+flow. Esc while an action runs cancels it and drops the queue.
+
 Requires a terminal; use **larry-upstream**(1) for piped or scripted use.
 
 ## FLAGS
@@ -68,7 +72,8 @@ Requires a terminal; use **larry-upstream**(1) for piped or scripted use.
 : Toggle full key help.
 
 **q**, **Esc**, **Ctrl+C**
-: Quit. Esc in an action cancels the child process.
+: Quit. Esc in an action cancels the child process and drops queued actions;
+  in normal mode it clears the selection first.
 
 ## ACTIONS
 

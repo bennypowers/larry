@@ -27,6 +27,10 @@ cache directory) and refreshes them in the background; rows update in place
 as new answers arrive, and a failed refresh keeps the cached table with an
 error line.
 
+While an action runs the cursor stays free: `b`/`p`/`t` queue more actions,
+which run one at a time in order, each through the confirmation flow. Esc
+while an action runs cancels it and drops the queue.
+
 Requires a terminal. Running bare `larry` opens this session when stdin and
 stdout are terminals; otherwise it prints help. For piped or scripted checks
 use `larry upstream`.
@@ -57,10 +61,13 @@ Overlay, cache, jobs, colour, and remote flags are the global flags below.
 | `up`/`k`, `down`/`j` | Move the selection |
 | `pgup`/`b`, `pgdown`/`f` | Page the table |
 | `home`/`g`, `end`/`G` | Jump to the first or last row |
-| `q` / `Esc` / `Ctrl+C` | Quit; Esc cancels a running action |
+| `q` / `Esc` / `Ctrl+C` | Quit; Esc cancels a running action (and its queue) or clears the selection |
 
 Mutating actions ask for confirmation. Their stdout and stderr stream into the
-view; a successful action refreshes the table automatically.
+view; a successful action refreshes the table automatically. While an action
+runs, `b`/`p`/`t` queue further actions for the cursor's package; the footer
+shows how many are waiting.
+
 
 Pressing `b` runs bump with checkpoints for bump, prepare, and commit.
 Pressing `p` runs prepare and appends each pipeline step (`prepare`,

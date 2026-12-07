@@ -356,8 +356,21 @@ type UpstreamModel struct {
 	// the session: the previous results stay on screen.
 	refreshErr error
 
+	// actionQueue holds actions requested while another runs. They execute
+	// one at a time, in order, each through the confirmation flow.
+	actionQueue []queuedAction
+	// actionTargetPkg pins a queued action's package, so moving the cursor
+	// during its confirmation prompt cannot retarget it.
+	actionTargetPkg string
+
 	checked int
 	total   int
+}
+
+// queuedAction is one action waiting for the running action to finish.
+type queuedAction struct {
+	kind ActionKind
+	pkg  string
 }
 
 // NewUpstreamModel builds the interactive model. Fetch is optional for tests;
@@ -580,6 +593,12 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.actionErr = ev.err
 			m.mode = modeBrowse
 			m.commitMsgWriter = nil
+			if len(m.actionQueue) > 0 {
+				// The next queued action takes the floor; its post-action
+				// refresh waits until the queue drains.
+				m.dequeueNext()
+				return m, nil
+			}
 			if ev.err == nil {
 				if m.pending == ActionBump {
 					if !m.multiBump && m.autoprune && !m.dryRun {
@@ -674,6 +693,7 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch m.mode {
 			case modeConfirm:
 				m.mode = modeBrowse
+				m.actionTargetPkg = ""
 				return m, nil
 			case modeRunning:
 				if m.actionCancel != nil {
@@ -682,6 +702,10 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// Invalidate the cancelled run's completion: a signal error is
 				// not a failure the user needs to see after pressing esc.
 				m.actionSeq++
+				// Cancelling the running action drops the whole queue: the
+				// user asked to stop working, not to skip one step.
+				m.actionQueue = nil
+				m.actionTargetPkg = ""
 				m.mode = modeBrowse
 				return m, nil
 			}
@@ -736,9 +760,29 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case 'n':
 				if m.mode == modeConfirm {
 					m.mode = modeBrowse
+					m.actionTargetPkg = ""
 					return m, nil
 				}
 			case 'b', 'p', 't':
+				if m.mode == modeRunning && len(m.visible) > 0 {
+					// An action is running: queue this one for the cursor's
+					// package instead. Actions stay serial until parallelism
+					// is designed in.
+					var kind ActionKind
+					switch msg.Runes[0] {
+					case 'b':
+						kind = ActionBump
+					case 'p':
+						kind = ActionPrepare
+					case 't':
+						kind = ActionTest
+					}
+					if m.actions.enabled(kind) {
+						m.actionQueue = append(m.actionQueue,
+							queuedAction{kind: kind, pkg: m.selectedPackage()})
+					}
+					return m, nil
+				}
 				if m.mode == modeBrowse && m.state == upstreamResults && len(m.visible) > 0 {
 					var kind ActionKind
 					switch msg.Runes[0] {
@@ -802,7 +846,8 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		if m.mode == modeBrowse && (m.state == upstreamResults || m.state == upstreamFetching) {
+		if (m.mode == modeBrowse || m.mode == modeRunning) &&
+			(m.state == upstreamResults || m.state == upstreamFetching) {
 			m.navigate(msg.String())
 		}
 		return m, nil
@@ -1052,9 +1097,15 @@ func (m *UpstreamModel) startAction() tea.Cmd {
 		return nil
 	}
 	pkg := m.visible[m.Selected()].Package
+	if m.actionTargetPkg != "" {
+		// A queued action keeps the package it was queued for, even if the
+		// cursor moved while its confirmation prompt was up.
+		pkg = m.actionTargetPkg
+	}
 	m.selectedPkg = pkg
 	m.actionPkg = pkg
 	m.mode = modeRunning
+	m.actionTargetPkg = ""
 	m.actionLines = nil
 	m.actionErr = nil
 	m.actionSteps = nil
@@ -1074,6 +1125,24 @@ func (m *UpstreamModel) startAction() tea.Cmd {
 		return m.startMultiBump()
 	}
 	return m.startSingleAction(fn, testFn, pkg)
+}
+
+// dequeueNext promotes the next queued action into the confirmation flow.
+// The queue is strictly serial: one action at a time, in request order.
+func (m *UpstreamModel) dequeueNext() {
+	if len(m.actionQueue) == 0 {
+		return
+	}
+	q := m.actionQueue[0]
+	m.actionQueue = m.actionQueue[1:]
+	// Queued actions always target a single package: multi-select belongs
+	// to the browse flow.
+	m.selection = map[string]bool{}
+	m.pending = q.kind
+	m.actionTargetPkg = q.pkg
+	m.selectedPkg = q.pkg
+	m.restoreSelection()
+	m.mode = modeConfirm
 }
 
 // startSingleAction runs one action (bump/prepare/test) for one package.
@@ -2196,6 +2265,10 @@ func (m *UpstreamModel) selectedPackage() string {
 
 func (m *UpstreamModel) footer() string {
 	if m.mode == modeRunning {
+		if n := len(m.actionQueue); n > 0 {
+			return m.theme.FooterStyle().Render(fmt.Sprintf(
+				"b/p/t: queue (%d queued)  esc: cancel action  q: quit", n))
+		}
 		return m.theme.FooterStyle().Render("esc: cancel action  q: quit")
 	}
 	if m.mode == modeCommitMsg {
