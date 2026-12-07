@@ -154,4 +154,4 @@ or run `larry prepare` inside a container.
 
 ## AUTHOR
 
-Larry is maintained by Gentoo maintainers.
+Larry is maintained by Benny Powers.

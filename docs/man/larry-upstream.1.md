@@ -99,4 +99,4 @@ snake_case slugs `"error"` and `"unknown"`.
 
 ## AUTHOR
 
-Larry is maintained by Gentoo maintainers.
+Larry is maintained by Benny Powers.

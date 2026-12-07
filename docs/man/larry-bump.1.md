@@ -61,4 +61,4 @@ Creates a new ebuild file at *category/package/package-version.ebuild*
 
 ## AUTHOR
 
-Larry is maintained by Gentoo maintainers.
+Larry is maintained by Benny Powers.

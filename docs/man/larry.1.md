@@ -118,4 +118,4 @@ supported keys.
 
 ## AUTHOR
 
-Larry is maintained by Gentoo maintainers.
+Larry is maintained by Benny Powers.

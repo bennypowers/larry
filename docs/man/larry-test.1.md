@@ -119,4 +119,4 @@ are inherited from `larry test`.
 
 ## AUTHOR
 
-Larry is maintained by Gentoo maintainers.
+Larry is maintained by Benny Powers.
