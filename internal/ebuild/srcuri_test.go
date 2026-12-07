@@ -1216,3 +1216,35 @@ func TestExtractVarName_OperatorDispatch(t *testing.T) {
 		})
 	}
 }
+
+// ---- TestSRC_URI_UnderscoreAssign: leading-underscore vars are expanded ----
+// openvino pins commit SHAs as _COMMIT="..." and references them from
+// SRC_URI as ${_COMMIT}. The assignment regex must accept names starting
+// with '_', or the fetch URL keeps the literal ${_COMMIT} and 404s.
+
+func TestSRC_URI_UnderscoreAssign(t *testing.T) {
+	raw := `_COMMIT="8a17657b995fd3b4a52f8484acfcf2bb61214623"
+_ONEDNN_CPU='f82d833de6f13fac4bb1926d521ca8fec4f4ae01'
+`
+	pe := &atom.ParsedEbuild{PN: "openvino", PV: "2026.5.0", P: "openvino-2026.5.0", PF: "openvino-2026.5.0", Category: "sci-libs"}
+	vars := BuildVariableMap(raw, pe)
+	if got, want := vars["_COMMIT"], "8a17657b995fd3b4a52f8484acfcf2bb61214623"; got != want {
+		t.Fatalf("BuildVariableMap: _COMMIT = %q, want %q (keys: %v)", got, want, keysOfVars(vars))
+	}
+	if got, want := vars["_ONEDNN_CPU"], "f82d833de6f13fac4bb1926d521ca8fec4f4ae01"; got != want {
+		t.Fatalf("BuildVariableMap: _ONEDNN_CPU = %q, want %q (single-quoted form)", got, want)
+	}
+	url := "https://github.com/openvinotoolkit/openvino/archive/${_COMMIT}.tar.gz"
+	if got, want := ExpandVariables(url, vars),
+		"https://github.com/openvinotoolkit/openvino/archive/8a17657b995fd3b4a52f8484acfcf2bb61214623.tar.gz"; got != want {
+		t.Errorf("ExpandVariables = %q, want %q", got, want)
+	}
+}
+
+func keysOfVars(m VariableMap) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}

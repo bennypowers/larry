@@ -12,9 +12,12 @@ import (
 
 var (
 	// assignRe extracts "VARNAME="value"" patterns from SRC_URI.
-	assignRe = regexp.MustCompile(`([A-Z][A-Z0-9_]+)="([^"]*)"`)
+	// The name may start with '_' (e.g. openvino's _COMMIT="<sha>"): a
+	// first char restricted to [A-Z] captures the assignment without the
+	// underscore (COMMIT), leaving ${_COMMIT} unexpanded and 404ing fetches.
+	assignRe = regexp.MustCompile(`([A-Z_][A-Z0-9_]*)="([^"]*)"`)
 	// singleQuoteAssignRe extracts 'VARNAME=value' patterns.
-	singleQuoteAssignRe = regexp.MustCompile(`([A-Z][A-Z0-9_]+)='([^']*)'`)
+	singleQuoteAssignRe = regexp.MustCompile(`([A-Z_][A-Z0-9_]*)='([^']*)'`)
 )
 
 // VariableMap holds variable names and their expanded values for SRC_URI resolution.
