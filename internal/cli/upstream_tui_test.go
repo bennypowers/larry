@@ -1058,34 +1058,63 @@ func key(t *testing.T, m *UpstreamModel, r rune) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 }
 
-func TestUpstreamModel_VTogglesSelection(t *testing.T) {
+// TestUpstreamModel_VisualMode: v enters visual selection, j/k move the
+// cursor and extend (or shrink) the anchor..cursor range, v exits keeping
+// the selection, esc clears it.
+func TestUpstreamModel_VisualMode(t *testing.T) {
 	m := actionModel(t, UpstreamActions{})
 	key(t, m, 'v')
+	if !m.visual {
+		t.Fatal("v did not enter visual mode")
+	}
 	if m.SelectionCount() != 1 {
-		t.Fatalf("after first v: SelectionCount = %d, want 1", m.SelectionCount())
+		t.Fatalf("after v: SelectionCount = %d, want 1", m.SelectionCount())
 	}
 	view := m.View()
 	if !strings.Contains(view, "▸") {
 		t.Errorf("view missing selection marker:\n%s", view)
 	}
-	if !strings.Contains(view, "1 selected") {
-		t.Errorf("footer missing selection count:\n%s", view)
+	if !strings.Contains(view, "VISUAL") {
+		t.Errorf("footer missing visual-mode indicator:\n%s", view)
 	}
-	// Move to the next row and select it too.
+	// j/k move the cursor and extend the range.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	key(t, m, 'v')
 	if m.SelectionCount() != 2 {
-		t.Fatalf("after second v: SelectionCount = %d, want 2", m.SelectionCount())
+		t.Fatalf("after j: SelectionCount = %d, want 2", m.SelectionCount())
 	}
 	got := m.SelectedPackages()
 	want := []string{"dev-util/alpha", "dev-util/broken"} // actionable rows sort first
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("SelectedPackages = %v, want %v", got, want)
 	}
-	// v again deselects the cursor row.
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	if m.SelectionCount() != 3 {
+		t.Fatalf("after second j: SelectionCount = %d, want 3", m.SelectionCount())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	if m.SelectionCount() != 2 {
+		t.Errorf("after k: SelectionCount = %d, want 2", m.SelectionCount())
+	}
+	// v exits visual mode but keeps the selection.
 	key(t, m, 'v')
-	if m.SelectionCount() != 1 {
-		t.Errorf("after deselect: SelectionCount = %d, want 1", m.SelectionCount())
+	if m.visual {
+		t.Error("second v did not exit visual mode")
+	}
+	if m.SelectionCount() != 2 {
+		t.Errorf("selection lost on exit: %d, want 2", m.SelectionCount())
+	}
+}
+
+func TestUpstreamModel_VisualModeGKeyExtends(t *testing.T) {
+	m := actionModel(t, UpstreamActions{})
+	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // cursor on row 1
+	key(t, m, 'v')
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'G'}}) // to last row
+	if m.SelectionCount() != 2 {
+		t.Fatalf("after G: SelectionCount = %d, want 2 (rows 1..2)", m.SelectionCount())
+	}
+	if !m.visual {
+		t.Error("visual mode ended unexpectedly")
 	}
 }
 
@@ -1132,17 +1161,17 @@ func TestUpstreamModel_MultiBumpFlow(t *testing.T) {
 	replied := make(chan string, 1)
 	m := actionModel(t, multiBumpFake(t, replied))
 	// Select rows 0 (alpha) and 2 (broken).
-	key(t, m, 'v')
+	key(t, m, 'v') // enter visual on row 0
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	key(t, m, 'v')
-	if m.SelectionCount() != 2 {
-		t.Fatalf("SelectionCount = %d, want 2", m.SelectionCount())
+	key(t, m, 'v') // exit visual, keep rows 0..2
+	if m.SelectionCount() != 3 {
+		t.Fatalf("SelectionCount = %d, want 3", m.SelectionCount())
 	}
 
 	key(t, m, 'b')
 	view := m.View()
-	if !strings.Contains(view, "Run bump for 2 selected packages") {
+	if !strings.Contains(view, "Run bump for 3 selected packages") {
 		t.Fatalf("confirm prompt:\n%s", view)
 	}
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
@@ -1247,6 +1276,114 @@ func TestUpstreamModel_MultiBumpDoneSetsUpToDate(t *testing.T) {
 		if r.Package == "dev-util/alpha" && r.Status != upstream.StatusUpToDate {
 			t.Errorf("alpha after Done = %v, want UP-TO-DATE", r.Status)
 		}
+	}
+}
+
+// TestUpstreamModel_CommitMsgEKeyEdits: in the commit dialog 'e' hands the
+// message to $EDITOR instead of being typed into the buffer.
+func TestUpstreamModel_CommitMsgEKeyEdits(t *testing.T) {
+	m := actionModel(t, multiBumpFake(t, nil))
+	key(t, m, 'v')
+	key(t, m, 'b')
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	for !strings.Contains(m.View(), "Commit message") {
+		msg := cmd()
+		if msg == nil {
+			t.Fatal("action ended before the commit dialog")
+		}
+		if _, batch := msg.(tea.BatchMsg); batch {
+			t.Fatal("batch command in dialog phase")
+		}
+		_, cmd = m.Update(msg)
+	}
+	if !strings.Contains(m.View(), "e: edit in") {
+		t.Errorf("dialog footer missing the e key:\n%s", m.View())
+	}
+	before := m.commitMsgInput.Value()
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	drainCmd(t, m, cmd)
+	if got := m.commitMsgInput.Value(); got != before {
+		t.Errorf("'e' was typed into the message: %q", got)
+	}
+	if !strings.Contains(m.actionError, "editor") {
+		t.Errorf("actionError = %q, want the editor round-trip error", m.actionError)
+	}
+}
+
+// TestUpstreamModel_MultiBumpPNSuffixMatch: the real bump child prints the PN
+// (no category) in its "Package:" line while rows are keyed
+// "category/package". The in-place update after the combined commit must
+// still find the rows and mark them UP-TO-DATE, not leave them OUTDATED.
+func TestUpstreamModel_MultiBumpPNSuffixMatch(t *testing.T) {
+	m := actionModel(t, UpstreamActions{
+		BumpMulti: func(_ context.Context, pkgs []string, onLine func(string),
+			onProgress func(ActionProgress), stdin io.Reader) error {
+			onLine("  Package:     alpha")
+			onLine("  Old version: 1.0.0")
+			onLine("  New version: 1.1.0")
+			onProgress(ActionProgress{CommitMessage: "bump: alpha 1.0.0 → 1.1.0"})
+			_, _ = bufio.NewReader(stdin).ReadString('\n')
+			return nil
+		},
+	})
+	key(t, m, 'v')
+	key(t, m, 'b')
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	for !strings.Contains(m.View(), "Commit message") {
+		msg := cmd()
+		if msg == nil {
+			t.Fatal("action ended before the commit dialog")
+		}
+		if _, batch := msg.(tea.BatchMsg); batch {
+			t.Fatal("batch command in dialog phase")
+		}
+		_, cmd = m.Update(msg)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // accept the suggestion
+	drainCmd(t, m, cmd)
+
+	row := m.visible[m.Selected()]
+	if row.Package != "dev-util/alpha" {
+		t.Fatalf("cursor on %q, want dev-util/alpha", row.Package)
+	}
+	if row.Current != "1.1.0" || row.Status != upstream.StatusUpToDate {
+		t.Errorf("alpha row = %q %v, want 1.1.0 UP-TO-DATE", row.Current, row.Status)
+	}
+	if view := m.View(); strings.Contains(view, "OUTDATED") {
+		t.Errorf("view still shows OUTDATED for the bumped row:\n%s", view)
+	}
+}
+
+// TestUpstreamModel_VisualModeResetAfterMultiBump: visual mode ends when the
+// combined bump finishes, so later j/k presses navigate without silently
+// reselecting rows.
+func TestUpstreamModel_VisualModeResetAfterMultiBump(t *testing.T) {
+	m := actionModel(t, multiBumpFake(t, nil))
+	key(t, m, 'v')
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	if !m.visual {
+		t.Fatal("visual mode not active during the run-up")
+	}
+	key(t, m, 'b')
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	for !strings.Contains(m.View(), "Commit message") {
+		msg := cmd()
+		if msg == nil {
+			t.Fatal("action ended before the commit dialog")
+		}
+		if _, batch := msg.(tea.BatchMsg); batch {
+			t.Fatal("batch command in dialog phase")
+		}
+		_, cmd = m.Update(msg)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // accept the suggestion
+	drainCmd(t, m, cmd)
+	if m.visual {
+		t.Error("visual mode survived the multi-bump")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	if m.SelectionCount() != 0 {
+		t.Errorf("selection grew on j after the bump: %d", m.SelectionCount())
 	}
 }
 

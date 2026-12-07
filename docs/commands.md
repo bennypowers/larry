@@ -61,6 +61,7 @@ Overlay, cache, jobs, colour, and remote flags are the global flags below.
 | `up`/`k`, `down`/`j` | Move the selection |
 | `pgup`/`b`, `pgdown`/`f` | Page the table |
 | `home`/`g`, `end`/`G` | Jump to the first or last row |
+| `v` | Enter/exit visual selection (vim-style); in visual mode every navigation key extends the anchor-to-cursor range |
 | `q` / `Esc` / `Ctrl+C` | Quit; Esc cancels a running action (and its queue) or clears the selection |
 
 Mutating actions ask for confirmation. Their stdout and stderr stream into the
@@ -68,6 +69,11 @@ view; a successful action refreshes the table automatically. While an action
 runs, `b`/`p`/`t` queue further actions for the cursor's package; the footer
 shows how many are waiting.
 
+`b` with a non-empty selection bumps every selected package in one combined
+commit. Before committing, a dialog shows the suggested message: `enter`
+accepts, `e` opens it in `$EDITOR`, `esc` cancels the commit and keeps the
+uncommitted changes. After a successful bump the rows update in place to
+UP-TO-DATE without a rescan.
 
 Pressing `b` runs bump with checkpoints for bump, prepare, and commit.
 Pressing `p` runs prepare and appends each pipeline step (`prepare`,

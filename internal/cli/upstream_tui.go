@@ -315,10 +315,14 @@ type UpstreamModel struct {
 	testInput   string
 	testField   int
 
-	// Multi-select: v toggles rows into selection; b with a non-empty
-	// selection bumps every selected package in one combined commit.
-	selection map[string]bool
-	multiBump bool // the running action is a combined multi-bump
+	// Multi-select: v enters vim-style visual mode; j/k (and the other
+	// navigation keys) extend the anchor..cursor range; v exits keeping the
+	// selection; b with a non-empty selection bumps every selected package in
+	// one combined commit.
+	selection    map[string]bool
+	visual       bool
+	visualAnchor int
+	multiBump    bool // the running action is a combined multi-bump
 
 	// Commit message dialog state (multi-bump only). commitMsgWriter is the
 	// write end of the pipe wired to the child's stdin; the accepted message
@@ -484,6 +488,7 @@ func (m *UpstreamModel) startFetch() tea.Cmd {
 	m.widthsCache = nil
 	m.progressCh = make(chan upstream.Progress, 128)
 	m.mode = modeBrowse
+	m.visual = false
 	m.selection = map[string]bool{}
 	m.commitMsgWriter = nil
 	return tea.Batch(m.spinner.Tick, m.waitForProgress(m.progressCh), m.fetchCmd())
@@ -709,9 +714,10 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.mode = modeBrowse
 				return m, nil
 			}
-			// In normal mode esc first exits the multi-select; a second esc
-			// (with nothing selected) quits.
-			if m.mode == modeBrowse && len(m.selection) > 0 {
+			// In normal mode esc first exits visual mode / clears the
+			// selection; a second esc (with nothing selected) quits.
+			if m.mode == modeBrowse && (m.visual || len(m.selection) > 0) {
+				m.visual = false
 				m.selection = map[string]bool{}
 				if m.showDetail {
 					m.updateDetail()
@@ -808,18 +814,22 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			case 'v':
 				if m.mode == modeBrowse && m.state == upstreamResults && len(m.visible) > 0 {
-					pkg := m.selectedPackage()
-					if m.selection[pkg] {
-						delete(m.selection, pkg)
+					if m.visual {
+						// Second v exits visual mode; the selection is kept.
+						m.visual = false
 					} else {
-						m.selection[pkg] = true
+						// Enter visual mode: the cursor row is the anchor and the
+						// only selected row; j/k extend from here.
+						m.visual = true
+						m.visualAnchor = m.cursor
+						m.selection = map[string]bool{m.selectedPackage(): true}
 					}
 					if m.showDetail {
 						m.updateDetail()
 					}
 				}
 				return m, nil
-					case 's':
+			case 's':
 				if m.mode == modeBrowse && m.state == upstreamResults && len(m.visible) > 0 {
 					m.selectedPkg = m.selectedPackage()
 					m.sortBy = (m.sortBy + 1) % sortModes
@@ -849,6 +859,10 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if (m.mode == modeBrowse || m.mode == modeRunning) &&
 			(m.state == upstreamResults || m.state == upstreamFetching) {
 			m.navigate(msg.String())
+			// In visual mode every navigation key extends the range, like vim.
+			if m.visual {
+				m.extendVisualSelection()
+			}
 		}
 		return m, nil
 	}
@@ -951,7 +965,9 @@ func (m *UpstreamModel) updateCommitMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.sendCommitMessage(strings.TrimSpace(m.commitMsgInput.Value()))
 		m.mode = modeRunning
 		return m, m.waitAction(m.actionCh)
-	case tea.KeyCtrlE:
+	}
+	if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == 'e' {
+		// e opens $EDITOR; it must not be typed into the message buffer.
 		return m, m.editCommitMsg()
 	}
 	m.commitMsgInput, _ = m.commitMsgInput.Update(msg)
@@ -988,6 +1004,7 @@ func (m *UpstreamModel) cancelCommitMsg() {
 	// Invalidate the killed run's completion event.
 	m.actionSeq++
 	m.mode = modeBrowse
+	m.visual = false
 	m.selection = map[string]bool{}
 	m.actionErr = errors.New("commit cancelled: changes left uncommitted")
 	m.actionError = "commit cancelled: changes left uncommitted (no commit was made)"
@@ -1085,6 +1102,7 @@ func (m *UpstreamModel) startAction() tea.Cmd {
 	m.multiBump = m.pending == ActionBump && len(m.selection) > 0
 	if m.multiBump && m.actions.BumpMulti == nil {
 		m.multiBump = false
+		m.visual = false
 		m.selection = map[string]bool{}
 	}
 	if (fn == nil && m.pending != ActionTest && !m.multiBump) || len(m.visible) == 0 {
@@ -1137,6 +1155,7 @@ func (m *UpstreamModel) dequeueNext() {
 	m.actionQueue = m.actionQueue[1:]
 	// Queued actions always target a single package: multi-select belongs
 	// to the browse flow.
+	m.visual = false
 	m.selection = map[string]bool{}
 	m.pending = q.kind
 	m.actionTargetPkg = q.pkg
@@ -1439,6 +1458,7 @@ func (m *UpstreamModel) applyBumpResult() {
 			m.applyBumpToRow(pkg, newVer)
 		}
 		m.bumpNewByPkg = nil
+		m.visual = false
 		m.selection = map[string]bool{}
 		if m.showDetail {
 			m.updateDetail()
@@ -1454,10 +1474,23 @@ func (m *UpstreamModel) applyBumpResult() {
 	}
 }
 
+// pkgMatches reports whether a child-reported package name refers to the
+// row. The bump child prints the PN while rows are keyed
+// "category/package", so the PN suffix is accepted too.
+func pkgMatches(row, reported string) bool {
+	if row == reported {
+		return true
+	}
+	if i := strings.LastIndex(row, "/"); i >= 0 && row[i+1:] == reported {
+		return true
+	}
+	return false
+}
+
 // applyBumpToRow updates one package's row in place after a bump.
 func (m *UpstreamModel) applyBumpToRow(pkg, newVer string) {
 	for i := range m.visible {
-		if m.visible[i].Package != pkg {
+		if !pkgMatches(m.visible[i].Package, pkg) {
 			continue
 		}
 		r := &m.visible[i]
@@ -1498,6 +1531,25 @@ func (m *UpstreamModel) restoreSelection() {
 	m.ensureCursorVisible()
 	if m.showDetail {
 		m.updateDetail()
+	}
+}
+
+// extendVisualSelection replaces the selection with the anchor..cursor
+// range, so moving the cursor in visual mode extends or shrinks it.
+func (m *UpstreamModel) extendVisualSelection() {
+	lo, hi := m.visualAnchor, m.cursor
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	if lo < 0 {
+		lo = 0
+	}
+	if hi >= len(m.visible) {
+		hi = len(m.visible) - 1
+	}
+	m.selection = make(map[string]bool, hi-lo+1)
+	for i := lo; i <= hi; i++ {
+		m.selection[m.visible[i].Package] = true
 	}
 }
 
@@ -2273,19 +2325,22 @@ func (m *UpstreamModel) footer() string {
 	}
 	if m.mode == modeCommitMsg {
 		return m.theme.FooterStyle().Render(fmt.Sprintf(
-			"enter: commit  ^e: edit in %s  esc: cancel (changes stay uncommitted)", editorName()))
+			"enter: commit  e: edit in %s  esc: cancel (changes stay uncommitted)", editorName()))
 	}
 	short := fmt.Sprintf("↑/↓: move  enter: details  b: bump  p: prepare  t: test  R: refresh  s: sort %s  q: quit", m.sortBy.label())
 	if m.showHelp {
 		short = "↑/↓ or j/k: move  pgup/pgdn or b/f: page  g/G: first/last  enter: details  " +
-			"b: bump  v: select for multi-bump  p: prepare  t: test  R: refresh  " +
+			"b: bump  v: visual select (j/k extend, v exit)  p: prepare  t: test  R: refresh  " +
 			"x: prune older  A: autoprune  s: sort  ?: help  q: quit"
 	}
 	if m.mode == modeConfirm {
 		short = "y: confirm  n/esc: cancel"
 	}
-	if len(m.selection) > 0 {
-		short = fmt.Sprintf("%d selected — b: bump all  v: toggle  esc: clear  │ %s", len(m.selection), short)
+	if m.visual {
+		short = fmt.Sprintf("VISUAL %d selected — j/k: extend  v: exit  b: bump all  esc: cancel  │ %s",
+			len(m.selection), short)
+	} else if len(m.selection) > 0 {
+		short = fmt.Sprintf("%d selected — b: bump all  v: visual select  esc: clear  │ %s", len(m.selection), short)
 	}
 	return m.theme.FooterStyle().Render(short)
 }

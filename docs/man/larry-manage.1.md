@@ -68,6 +68,10 @@ Requires a terminal; use **larry-upstream**(1) for piped or scripted use.
 **A**
 : Toggle autoprune for the session: prune after a successful bump.
 
+**v**
+: Enter or exit visual selection (vim-style). While visual, **j**, **k**, and
+  the other navigation keys extend the anchor-to-cursor range.
+
 **?**
 : Toggle full key help.
 
@@ -86,6 +90,12 @@ The bump action shows checkpoints for bump, prepare, and commit. The prepare
 action appends pipeline steps as they start. The test action opens a prompt:
 **c** compile, **m** merge, **d** default, **p** custom phases, **u** USE
 flags, **tab** next field, **enter** run; the choice is remembered.
+
+**b** with a non-empty selection bumps every selected package in one combined
+commit. Before committing, a dialog shows the suggested message: **enter**
+accepts it, **e** opens it in $EDITOR, **esc** cancels the commit and keeps
+the changes uncommitted. After a successful bump, the affected rows update in
+place to UP-TO-DATE without a rescan.
 
 The package list appears before all checks finish: CURRENT and SOURCE render
 immediately, while LATEST and STATUS spin until each row resolves. Overall
