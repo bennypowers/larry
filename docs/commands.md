@@ -22,6 +22,11 @@ After a refresh the cursor follows the package it was on, so `b` followed by
 The selected action runs as a child `larry` process. Because the child is the
 real binary, flags, logging, and exit codes match the standalone commands.
 
+The session opens with the previous check's cached results (persisted in the
+cache directory) and refreshes them in the background; rows update in place
+as new answers arrive, and a failed refresh keeps the cached table with an
+error line.
+
 Requires a terminal. Running bare `larry` opens this session when stdin and
 stdout are terminals; otherwise it prints help. For piped or scripted checks
 use `larry upstream`.

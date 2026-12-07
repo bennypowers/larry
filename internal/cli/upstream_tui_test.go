@@ -1279,3 +1279,102 @@ func TestUpstreamModel_CommitMsgEscCancels(t *testing.T) {
 		t.Error("cancelling the commit quit the session")
 	}
 }
+
+// ---- Seeded launch: cached results shown immediately ----
+
+func seededModel(t *testing.T, opts UpstreamModelOptions) *UpstreamModel {
+	t.Helper()
+	theme, _ := themeForTest(false, false)
+	opts.Context = context.Background()
+	if opts.Fetch == nil {
+		opts.Fetch = func(context.Context, func(upstream.Progress)) ([]upstream.UpstreamResult, error) {
+			return nil, nil
+		}
+	}
+	if opts.Theme == nil {
+		opts.Theme = theme
+	}
+	opts.ShowAll = true
+	opts.Overlay = "/tmp/overlay"
+	m := NewUpstreamModel(opts)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	return m
+}
+
+func TestUpstreamModel_SeedResultsShownImmediately(t *testing.T) {
+	m := seededModel(t, UpstreamModelOptions{
+		SeedResults: func() []upstream.UpstreamResult { return sampleResults() },
+	})
+	view := m.View()
+	for _, want := range []string{"dev-util/alpha", "OUTDATED", "dev-util/dep"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("seeded launch view missing %q:\n%s", want, view)
+		}
+	}
+}
+
+// The first plan event must keep the cached Latest/Status for packages it
+// already knows, instead of blanking every row until the check completes.
+func TestUpstreamModel_PlanMergesSeededValues(t *testing.T) {
+	m := seededModel(t, UpstreamModelOptions{
+		SeedResults: func() []upstream.UpstreamResult { return sampleResults() },
+	})
+	m.Update(upstreamProgressMsg(upstream.Progress{
+		Total: 2,
+		Plan: []upstream.PlanEntry{
+			{
+				Package: "dev-util/alpha", Current: "1.0.0",
+				Source: upstream.SourceInfo{Label: "GitHub:acme/alpha"},
+			},
+			{Package: "dev-util/newcomer", Current: "0.1"},
+		},
+	}))
+	view := m.View()
+	if !strings.Contains(view, "1.1.0") || !strings.Contains(view, "OUTDATED") {
+		t.Errorf("plan event dropped the cached values:\n%s", view)
+	}
+	if !strings.Contains(view, "dev-util/newcomer") {
+		t.Errorf("plan event missing the unseeded package:\n%s", view)
+	}
+	// A fresh result replaces the cached row.
+	m.Update(upstreamProgressMsg(upstream.Progress{
+		Package: "dev-util/alpha",
+		Result: &upstream.UpstreamResult{
+			Package: "dev-util/alpha", Current: "1.0.0", Latest: "1.2.0",
+			Status: upstream.StatusOutdated,
+		},
+	}))
+	if !strings.Contains(m.View(), "1.2.0") {
+		t.Errorf("fresh result did not replace the cached row:\n%s", m.View())
+	}
+}
+
+func TestUpstreamModel_DoneSavesSnapshot(t *testing.T) {
+	var saved []upstream.UpstreamResult
+	m := seededModel(t, UpstreamModelOptions{
+		SaveResults: func(results []upstream.UpstreamResult) { saved = results },
+	})
+	m.Update(upstreamDoneMsg{Results: sampleResults()})
+	if len(saved) != 3 {
+		t.Errorf("saved %d results, want the completed check", len(saved))
+	}
+}
+
+// A failed background refresh must not tear down a session that already has
+// cached results on screen.
+func TestUpstreamModel_SeededRefreshErrorKeepsResults(t *testing.T) {
+	m := seededModel(t, UpstreamModelOptions{
+		SeedResults: func() []upstream.UpstreamResult { return sampleResults() },
+	})
+	m.Update(upstreamDoneMsg{Err: errors.New("network down")})
+	view := m.View()
+	if !strings.Contains(view, "dev-util/alpha") {
+		t.Errorf("refresh error discarded the cached table:\n%s", view)
+	}
+	if !strings.Contains(view, "network down") {
+		t.Errorf("refresh error is not surfaced:\n%s", view)
+	}
+	if m.Err() != nil {
+		t.Errorf("Err() = %v, want nil: a failed refresh is not a fatal error", m.Err())
+	}
+}

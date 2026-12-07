@@ -61,6 +61,33 @@ func (s Status) JSONName() string {
 	}
 }
 
+// StatusFromJSONName is the inverse of JSONName. An unrecognized slug
+// reports StatusUnknown rather than failing the whole load.
+func StatusFromJSONName(name string) Status {
+	switch name {
+	case "outdated":
+		return StatusOutdated
+	case "up_to_date":
+		return StatusUpToDate
+	case "ahead":
+		return StatusAhead
+	case "newer_tag":
+		return StatusNewerTag
+	case "live":
+		return StatusLive
+	case "deprecated":
+		return StatusDeprecated
+	case "has_release":
+		return StatusHasRelease
+	case "check_tag":
+		return StatusCheckTag
+	case "manual":
+		return StatusManual
+	default:
+		return StatusUnknown
+	}
+}
+
 // NewJSONOutput converts internal results into the public JSON shape.
 // Every result is included; significance filtering is a text-mode concern.
 func NewJSONOutput(results []UpstreamResult) JSONOutput {

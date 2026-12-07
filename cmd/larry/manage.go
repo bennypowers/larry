@@ -57,6 +57,9 @@ Mutating actions ask for confirmation. Their output streams into the view,
 and a successful action refreshes the table. Actions run the larry binary as
 a child, so behaviour matches the standalone commands.
 
+The session opens with the previous check's cached results and refreshes
+them in the background; rows update in place as new answers arrive.
+
 Requires a terminal. For scripted or piped use, run 'larry upstream'.`,
 	Example: `  larry manage
   larry manage dev-util/cem
@@ -86,6 +89,10 @@ func runManage(cmd *cobra.Command, args []string) error {
 		Jobs:             cfg.Jobs,
 	}
 
+	// The session shows the previous check's results immediately and
+	// refreshes them in the background; the snapshot lives in the cache dir.
+	snapshotPath := upstream.ResultSnapshotPath(runOpts.CacheDir, overlayDir)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	m := cli.NewUpstreamModel(cli.UpstreamModelOptions{
 		Suspend: nil, // wired below once the tea program exists
@@ -109,6 +116,12 @@ func runManage(cmd *cobra.Command, args []string) error {
 		Actions: buildUpstreamActions(overlayDir, cfg.DryRun),
 		Animate: true,
 		DryRun:  cfg.DryRun,
+		SeedResults: func() []upstream.UpstreamResult {
+			return upstream.LoadResultSnapshot(snapshotPath)
+		},
+		SaveResults: func(results []upstream.UpstreamResult) {
+			_ = upstream.SaveResultSnapshot(snapshotPath, results)
+		},
 	})
 	// The commit message dialog can hand the terminal to $EDITOR. The program
 	// reads input through a swap reader that parks the read loop while the

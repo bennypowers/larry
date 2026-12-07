@@ -132,6 +132,11 @@ type UpstreamModelOptions struct {
 	// message dialog hands the terminal to $EDITOR). Nil disables the editor;
 	// inline editing still works.
 	Suspend func(func()) error
+	// SeedResults is read once at startup and shown immediately while the
+	// background check refreshes it. Nil skips seeding.
+	SeedResults func() []upstream.UpstreamResult
+	// SaveResults persists a completed check for the next startup. Nil skips.
+	SaveResults func([]upstream.UpstreamResult)
 }
 
 type upstreamUIState int
@@ -342,6 +347,15 @@ type UpstreamModel struct {
 	// by the command via SetSuspend after the tea program exists.
 	suspend func(func()) error
 
+	// seeded caches the startup snapshot by package: the first plan event
+	// merges these values into the new rows so the table never blanks while
+	// the background check runs.
+	seeded      map[string]upstream.UpstreamResult
+	saveResults func([]upstream.UpstreamResult)
+	// refreshErr is a background-refresh failure. Unlike err it never ends
+	// the session: the previous results stay on screen.
+	refreshErr error
+
 	checked int
 	total   int
 }
@@ -399,6 +413,17 @@ func NewUpstreamModel(opts UpstreamModelOptions) *UpstreamModel {
 	if opts.Suspend != nil {
 		m.suspend = opts.Suspend
 	}
+	m.saveResults = opts.SaveResults
+	if opts.SeedResults != nil {
+		if seeded := opts.SeedResults(); len(seeded) > 0 {
+			m.seeded = make(map[string]upstream.UpstreamResult, len(seeded))
+			for _, r := range seeded {
+				m.seeded[r.Package] = r
+			}
+			m.results = seeded
+			m.applyFilter()
+		}
+	}
 	m.commitMsgInput = newCommitInput(theme)
 	return m
 }
@@ -436,6 +461,7 @@ func (m *UpstreamModel) startFetch() tea.Cmd {
 	m.state = upstreamFetching
 	m.done = false
 	m.err = nil
+	m.refreshErr = nil
 	// Keep the previous results and pane on screen until the new plan
 	// arrives; clearing them here flashed a blank view during discovery.
 	m.checked = 0
@@ -499,14 +525,26 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pendingRows = make(map[string]bool, len(p.Plan))
 			m.visible = m.visible[:0]
 			for _, entry := range p.Plan {
-				m.visible = append(m.visible, upstream.UpstreamResult{
+				row := upstream.UpstreamResult{
 					Package: entry.Package,
 					Current: entry.Current,
 					Depth:   entry.Depth,
 					Source:  entry.Source,
 					Target:  entry.Target,
-				})
-				m.pendingRows[entry.Package] = true
+				}
+				// A seeded row keeps its cached answer until the check
+				// replaces it; unknown packages start pending.
+				if prev, ok := m.seeded[entry.Package]; ok {
+					row.Latest = prev.Latest
+					row.Status = prev.Status
+					row.Error = prev.Error
+					if row.Source.Label == "" {
+						row.Source = prev.Source
+					}
+				} else {
+					m.pendingRows[entry.Package] = true
+				}
+				m.visible = append(m.visible, row)
 			}
 			widths := m.reservedWidths(p.Plan)
 			m.widthsCache = &widths
@@ -589,6 +627,13 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case upstreamDoneMsg:
 		m.done = true
 		if msg.Err != nil {
+			if len(m.seeded) > 0 {
+				// A failed background refresh keeps the cached table on
+				// screen; only a session with nothing to show may fail.
+				m.refreshErr = msg.Err
+				m.state = upstreamResults
+				return m, nil
+			}
 			m.err = msg.Err
 			m.state = upstreamFailed
 			return m, tea.Quit
@@ -597,6 +642,9 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.results = results
 		m.applyFilter()
 		m.state = upstreamResults
+		if m.saveResults != nil {
+			m.saveResults(results)
+		}
 		return m, nil
 
 	case editorMsg:
@@ -2097,6 +2145,11 @@ func (m *UpstreamModel) resultsView() string {
 	var b strings.Builder
 	b.WriteString(m.resultsHeader())
 	b.WriteString("\n")
+	if m.refreshErr != nil {
+		b.WriteString(m.theme.ErrorStyle().Render(
+			"refresh failed: "+m.refreshErr.Error()+" — showing cached results"))
+		b.WriteString("\n")
+	}
 
 	if len(m.visible) == 0 {
 		b.WriteString("\nNo results to display.")

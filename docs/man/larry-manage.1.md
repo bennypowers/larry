@@ -16,6 +16,11 @@ up-to-date, live, deprecated, and manual rows. Discovery order is preserved
 inside each group, and the cursor follows its package across refreshes, so a
 bump followed by a test targets the same package.
 
+The session opens with the previous check's cached results, persisted in the
+cache directory, and refreshes them in the background; rows update in place
+as new answers arrive. A failed refresh keeps the cached table with an error
+line.
+
 Requires a terminal; use **larry-upstream**(1) for piped or scripted use.
 
 ## FLAGS
