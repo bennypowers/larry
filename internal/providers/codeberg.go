@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"bennypowers.dev/larry/internal/httpclient"
 	"bennypowers.dev/larry/internal/remoteid"
@@ -46,6 +47,15 @@ type codebergRelease struct {
 // codebergReleasesResponse is the response from Codeberg's releases endpoint
 type codebergReleasesResponse []codebergRelease
 
+// codebergTag represents a Codeberg/Gitea tag (the /tags endpoint).
+// Gitea does not expose a prerelease flag on tags.
+type codebergTag struct {
+	Name string `json:"name"`
+}
+
+// codebergTagsResponse is the response from Codeberg's tags endpoint.
+type codebergTagsResponse []codebergTag
+
 func (p *CodebergProvider) FetchLatestVersion(rid remoteid.RemoteId, allowPrereleases bool) (*version.Version, error) {
 	if rid.Owner == "" || rid.Repo == "" {
 		return nil, fmt.Errorf("codeberg: missing owner/repo in RemoteId")
@@ -55,18 +65,20 @@ func (p *CodebergProvider) FetchLatestVersion(rid remoteid.RemoteId, allowPrerel
 		p.Client = httpclient.NewClient()
 	}
 
-	// Codeberg uses Gitea API at codeberg.org/api/v1/repos/:owner/:repo/releases
-	url := fmt.Sprintf("https://codeberg.org/api/v1/repos/%s/%s/releases",
-		rid.Owner, rid.Repo)
+	base := fmt.Sprintf("https://codeberg.org/api/v1/repos/%s/%s", rid.Owner, rid.Repo)
 
-	resp, err := p.Client.GetWithRetry(url)
+	// Codeberg uses Gitea API at codeberg.org/api/v1/repos/:owner/:repo/releases
+	resp, err := p.Client.GetWithRetry(base + "/releases")
 	if err != nil {
 		return nil, fmt.Errorf("codeberg: failed to fetch releases: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("codeberg: repository %s/%s not found", rid.Owner, rid.Repo)
+		// Gitea returns 404 on /releases when the repo has zero releases,
+		// even when it has tags. Fall back to /tags; if that 404s too, the
+		// repo itself does not exist.
+		return p.fetchLatestFromTags(base, allowPrereleases)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("codeberg: unexpected status %d", resp.StatusCode)
@@ -83,7 +95,8 @@ func (p *CodebergProvider) FetchLatestVersion(rid remoteid.RemoteId, allowPrerel
 	}
 
 	if len(releases) == 0 {
-		return nil, fmt.Errorf("codeberg: no releases found")
+		// No releases (200 + []); tags may still exist.
+		return p.fetchLatestFromTags(base, allowPrereleases)
 	}
 
 	// Gitea API returns releases sorted by created_at descending
@@ -113,6 +126,97 @@ func (p *CodebergProvider) FetchLatestVersion(rid remoteid.RemoteId, allowPrerel
 	}
 
 	return v, nil
+}
+
+// fetchLatestFromTags resolves the latest version from the Gitea /tags endpoint.
+// Tags have no prerelease flag, so prereleases are detected from the version
+// itself and filtered unless allowPrereleases is set. Tag ordering from Gitea
+// is not guaranteed, so all tags are compared by version. The endpoint is
+// paginated (and large pages 504 on Codeberg), so fetch fixed-size pages
+// following the Link rel="next" header.
+func (p *CodebergProvider) fetchLatestFromTags(base string, allowPrereleases bool) (*version.Version, error) {
+	const (
+		tagPageSize = 10
+		maxTagPages = 100 // guard against runaway pagination
+	)
+
+	var latest *version.Version
+	for page := 1; page <= maxTagPages; page++ {
+		url := fmt.Sprintf("%s/tags?limit=%d&page=%d", base, tagPageSize, page)
+		resp, err := p.Client.GetWithRetry(url)
+		if err != nil {
+			if page == 1 {
+				return nil, fmt.Errorf("codeberg: failed to fetch tags: %w", err)
+			}
+			break // later page failed; use what we have
+		}
+
+		if resp.StatusCode == http.StatusNotFound {
+			if page == 1 {
+				return nil, fmt.Errorf("codeberg: repository not found")
+			}
+			break
+		}
+		if resp.StatusCode != http.StatusOK {
+			if page == 1 {
+				return nil, fmt.Errorf("codeberg: unexpected status %d", resp.StatusCode)
+			}
+			break
+		}
+
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			if page == 1 {
+				return nil, fmt.Errorf("codeberg: failed to read response: %w", err)
+			}
+			break
+		}
+
+		var tags codebergTagsResponse
+		if err := json.Unmarshal(body, &tags); err != nil {
+			if page == 1 {
+				return nil, fmt.Errorf("codeberg: failed to parse tags: %w", err)
+			}
+			break
+		}
+
+		for i := range tags {
+			name := tags[i].Name
+			if name == "" {
+				continue
+			}
+			v, err := version.Parse(version.Normalize(name))
+			if err != nil {
+				continue
+			}
+			if v.IsPrerelease() && !allowPrereleases {
+				continue
+			}
+			if latest == nil || v.Compare(latest) > 0 {
+				latest = v
+			}
+		}
+
+		if len(tags) == 0 || !hasNextLink(resp.Header.Get("Link")) {
+			break
+		}
+	}
+
+	if latest == nil {
+		return nil, fmt.Errorf("codeberg: no releases or tags found")
+	}
+	return latest, nil
+}
+
+// hasNextLink reports whether a Gitea Link header contains rel="next".
+func hasNextLink(link string) bool {
+	for _, part := range strings.Split(link, ",") {
+		if strings.Contains(part, `rel="next"`) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsPrerelease reports whether v is a pre-release version.

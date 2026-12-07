@@ -338,6 +338,184 @@ func TestCodebergProvider_FetchLatest(t *testing.T) {
 	}
 }
 
+// Gitea/Codeberg return 404 on /releases when a repo has zero releases even
+// though it has tags. The provider must fall back to /tags.
+func TestCodebergProvider_FetchLatest_TagFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/testowner/testrepo/releases":
+			// Gitea returns 404 (not []) when the repo has no releases.
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/v1/repos/testowner/testrepo/tags":
+			// Gitea does not guarantee tag ordering; include a prerelease
+			// that must be filtered out when prereleases are disallowed.
+			tags := []map[string]interface{}{
+				{"name": "v2.5.0"},
+				{"name": "v2.6.0"},
+				{"name": "v2.7.0-rc1"},
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(tags) // httptest writer; write cannot fail on in-memory buffer
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := httpclient.NewClientWithTransport(&codebergReplacingTransport{srv: srv})
+	rl := ratelimit.NewRateLimiter()
+	prov := NewCodebergProviderWithClient(rl, client)
+
+	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
+		Owner: "testowner",
+		Repo:  "testrepo",
+	}, false)
+	if err != nil {
+		t.Fatalf("FetchLatestVersion(): %v", err)
+	}
+	if v.String() != "2.6.0" {
+		t.Errorf("version = %q, want 2.6.0 (latest non-prerelease tag)", v.String())
+	}
+}
+
+// With prereleases allowed, the fallback should pick the newest tag including
+// prereleases.
+func TestCodebergProvider_FetchLatest_TagFallback_AllowPrereleases(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/testowner/testrepo/releases":
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/v1/repos/testowner/testrepo/tags":
+			tags := []map[string]interface{}{
+				{"name": "v2.5.0"},
+				{"name": "v2.7.0-rc1"},
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(tags) // httptest writer; write cannot fail on in-memory buffer
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := httpclient.NewClientWithTransport(&codebergReplacingTransport{srv: srv})
+	rl := ratelimit.NewRateLimiter()
+	prov := NewCodebergProviderWithClient(rl, client)
+
+	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
+		Owner: "testowner",
+		Repo:  "testrepo",
+	}, true)
+	if err != nil {
+		t.Fatalf("FetchLatestVersion(): %v", err)
+	}
+	if v.String() != "2.7.0_rc1" {
+		t.Errorf("version = %q, want 2.7.0_rc1", v.String())
+	}
+}
+
+// The tags endpoint paginates; the fallback must follow Link rel="next"
+// across pages and pick the newest version across all of them.
+func TestCodebergProvider_FetchLatest_TagFallback_Pagination(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/testowner/testrepo/releases":
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/v1/repos/testowner/testrepo/tags":
+			if r.URL.Query().Get("page") == "2" {
+				tags := []map[string]interface{}{{"name": "v2.8.0"}}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(tags) // httptest writer; write cannot fail on in-memory buffer
+				return
+			}
+			tags := []map[string]interface{}{{"name": "v2.4.0"}, {"name": "v2.3.0"}}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Link", `<https://codeberg.org/api/v1/repos/testowner/testrepo/tags?limit=10&page=2>; rel="next"`)
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(tags) // httptest writer; write cannot fail on in-memory buffer
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := httpclient.NewClientWithTransport(&codebergReplacingTransport{srv: srv})
+	rl := ratelimit.NewRateLimiter()
+	prov := NewCodebergProviderWithClient(rl, client)
+
+	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
+		Owner: "testowner",
+		Repo:  "testrepo",
+	}, false)
+	if err != nil {
+		t.Fatalf("FetchLatestVersion(): %v", err)
+	}
+	if v.String() != "2.8.0" {
+		t.Errorf("version = %q, want 2.8.0 (newest tag across pages)", v.String())
+	}
+}
+
+// An empty releases list (200, []) should also fall back to tags.
+func TestCodebergProvider_FetchLatest_EmptyReleasesTagFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/testowner/testrepo/releases":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("[]"))
+		case "/api/v1/repos/testowner/testrepo/tags":
+			tags := []map[string]interface{}{{"name": "1.2.3"}}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(tags) // httptest writer; write cannot fail on in-memory buffer
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := httpclient.NewClientWithTransport(&codebergReplacingTransport{srv: srv})
+	rl := ratelimit.NewRateLimiter()
+	prov := NewCodebergProviderWithClient(rl, client)
+
+	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
+		Owner: "testowner",
+		Repo:  "testrepo",
+	}, false)
+	if err != nil {
+		t.Fatalf("FetchLatestVersion(): %v", err)
+	}
+	if v.String() != "1.2.3" {
+		t.Errorf("version = %q, want 1.2.3", v.String())
+	}
+}
+
+// When both releases and tags 404, the repo genuinely does not exist.
+func TestCodebergProvider_FetchLatest_RepoNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	client := httpclient.NewClientWithTransport(&codebergReplacingTransport{srv: srv})
+	rl := ratelimit.NewRateLimiter()
+	prov := NewCodebergProviderWithClient(rl, client)
+
+	_, err := prov.FetchLatestVersion(remoteid.RemoteId{
+		Owner: "testowner",
+		Repo:  "testrepo",
+	}, false)
+	if err == nil {
+		t.Fatal("expected error when repo does not exist")
+	}
+	if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("error = %q, want it to mention not found", err.Error())
+	}
+}
+
 // ---- SourceHutProvider (httptest) ----
 
 func TestSourceHutProvider_FetchLatest_MissingFields(t *testing.T) {

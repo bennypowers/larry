@@ -126,6 +126,10 @@ Providers are auto-detected from `SRC_URI`:
 | `mirror://codeberg/` | Codeberg |
 | `mirror://sourcehut/` | SourceHut |
 
+For Codeberg, when a repository has no formal releases (the Gitea API returns
+404 or an empty list), larry falls back to the repository's tags and picks
+the newest non-prerelease tag.
+
 ### Flags
 
 | Flag | Default | Description |
