@@ -56,6 +56,8 @@ func (s Status) JSONName() string {
 		return "check_tag"
 	case StatusManual:
 		return "manual"
+	case StatusError:
+		return "error"
 	default:
 		return "unknown"
 	}
@@ -83,6 +85,8 @@ func StatusFromJSONName(name string) Status {
 		return StatusCheckTag
 	case "manual":
 		return StatusManual
+	case "error":
+		return StatusError
 	default:
 		return StatusUnknown
 	}

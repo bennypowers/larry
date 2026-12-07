@@ -24,6 +24,7 @@ func TestStatusJSONName(t *testing.T) {
 		{StatusHasRelease, "has_release"},
 		{StatusCheckTag, "check_tag"},
 		{StatusManual, "manual"},
+		{StatusError, "error"},
 		{Status(99), "unknown"},
 	}
 	for _, tt := range tests {

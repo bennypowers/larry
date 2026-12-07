@@ -131,6 +131,7 @@ const (
 	StatusHasRelease               // Live-only ebuild, but upstream has a release
 	StatusCheckTag                 // Only a non-version-like tag was found; needs a human
 	StatusManual                   // Package opts out of checks (vendor-only binary)
+	StatusError                    // Provider identified, but version resolution failed (retry-worthy)
 )
 
 // String returns the display string for the status.
@@ -156,6 +157,8 @@ func (s Status) String() string {
 		return "CHECK-TAG"
 	case StatusManual:
 		return "MANUAL"
+	case StatusError:
+		return "ERROR"
 	default:
 		return "UNKNOWN"
 	}
@@ -216,6 +219,8 @@ func StatusColor(s Status) lipgloss.Color {
 		return lipgloss.Color("39") // blue
 	case StatusDeprecated, StatusManual:
 		return lipgloss.Color("249") // dim
+	case StatusError:
+		return lipgloss.Color("196") // red
 	default:
 		return lipgloss.Color("220") // yellow (unknown)
 	}

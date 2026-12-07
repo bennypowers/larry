@@ -107,7 +107,7 @@ func TestResultSnapshotPathPerOverlay(t *testing.T) {
 func TestStatusFromJSONNameRoundTrip(t *testing.T) {
 	for _, s := range []Status{
 		StatusOutdated, StatusUpToDate, StatusAhead, StatusNewerTag, StatusLive,
-		StatusDeprecated, StatusHasRelease, StatusCheckTag, StatusManual, StatusUnknown,
+		StatusDeprecated, StatusHasRelease, StatusCheckTag, StatusManual, StatusUnknown, StatusError,
 	} {
 		if got := StatusFromJSONName(s.JSONName()); got != s {
 			t.Errorf("StatusFromJSONName(%q) = %v, want %v", s.JSONName(), got, s)

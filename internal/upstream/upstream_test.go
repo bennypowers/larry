@@ -78,6 +78,9 @@ func TestStatusIotaUnchanged(t *testing.T) {
 	if StatusManual != 9 {
 		t.Errorf("StatusManual = %d, want 9", StatusManual)
 	}
+	if StatusError != 10 {
+		t.Errorf("StatusError = %d, want 10", StatusError)
+	}
 }
 
 // --- Discovery tests (D1, D2, D5, D9) ---
@@ -1156,7 +1159,12 @@ inherit systemd tmpfiles
 // When the provider is resolved and a RemoteId is found, but version fetch
 // fails, the Source must still be populated — not left empty ("unknown").
 // ---------------------------------------------------------------------------
-func TestResolveOne_UnknownWithSource(t *testing.T) {
+// Plan 34/40 — TestResolveOne_ErrorWithSource
+// When the provider is resolved and a RemoteId is found, but version fetch
+// fails, the result is ERROR (not UNKNOWN) and the Source must still be
+// populated — not left empty ("unknown").
+// ---------------------------------------------------------------------------
+func TestResolveOne_ErrorWithSource(t *testing.T) {
 	overlay := setupTestOverlay(t)
 	writeEbuild(t, overlay, "dev-util/fixjson/fixjson-1.1.2-r1.ebuild", `
 EAPI=8
@@ -1197,14 +1205,43 @@ SLOT="0"
 	if r.Package != "dev-util/fixjson" {
 		t.Errorf("Package = %q, want \"dev-util/fixjson\"", r.Package)
 	}
-	if r.Status != StatusUnknown {
-		t.Errorf("Status = %v, want %v", r.Status, StatusUnknown)
+	if r.Status != StatusError {
+		t.Errorf("Status = %v, want %v", r.Status, StatusError)
 	}
 	if r.Source.Label != "GitHub:rhysd/fixjson" {
 		t.Errorf("Source.Label = %q, want \"GitHub:rhysd/fixjson\"", r.Source.Label)
 	}
 	if r.Source.URL != "https://github.com/rhysd/fixjson" {
 		t.Errorf("Source.URL = %q, want \"https://github.com/rhysd/fixjson\"", r.Source.URL)
+	}
+	if r.Error == "" {
+		t.Error("Error must be non-empty")
+	}
+}
+
+// Plan 40 — TestResolveOne_StaticGapStaysUnknown
+// A package whose metadata cannot even start a resolution (no usable
+// remote-id / provider) stays UNKNOWN. ERROR is reserved for cases where a
+// provider was identified and the version resolution itself failed.
+func TestResolveOne_StaticGapStaysUnknown(t *testing.T) {
+	overlay := setupTestOverlay(t)
+	writeEbuild(t, overlay, "dev-util/norem/norem-1.0.ebuild", `EAPI=8
+DESCRIPTION="No detectable remote-id"
+SRC_URI="https://example.com/norem/norem-1.0.tar.gz"
+LICENSE="MIT"
+SLOT="0"
+`)
+
+	results, err := RunWithTargets(RunOptions{OverlayDir: overlay, Registry: provider.NewProviderRegistry(), Fresh: true})
+	if err != nil {
+		t.Fatalf("RunWithTargets: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("expected 1 result, got %d", len(results))
+	}
+	r := results[0]
+	if r.Status != StatusUnknown {
+		t.Errorf("Status = %v, want %v (static metadata gap, not ERROR)", r.Status, StatusUnknown)
 	}
 	if r.Error == "" {
 		t.Error("Error must be non-empty")

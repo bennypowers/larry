@@ -434,6 +434,7 @@ func TestStatusString(t *testing.T) {
 		{StatusLive, "LIVE"},
 		{StatusUnknown, "UNKNOWN"},
 		{StatusCheckTag, "CHECK-TAG"},
+		{StatusError, "ERROR"},
 	}
 	for _, tt := range tests {
 		got := tt.status.String()
@@ -475,6 +476,18 @@ func TestStatusColor_CheckTag(t *testing.T) {
 func TestCheckTag_IsSignificant(t *testing.T) {
 	if !StatusCheckTag.IsSignificant() {
 		t.Error("StatusCheckTag.IsSignificant() should be true")
+	}
+}
+
+// TestStatusError_SignificantDistinctColour — ERROR (resolution attempted
+// but failed) is significant by default and must not share the UNKNOWN
+// colour, so the two are visually distinguishable at a glance.
+func TestStatusError_SignificantDistinctColour(t *testing.T) {
+	if !StatusError.IsSignificant() {
+		t.Error("StatusError.IsSignificant() should be true")
+	}
+	if StatusColor(StatusError) == StatusColor(StatusUnknown) {
+		t.Error("ERROR must not share the UNKNOWN colour")
 	}
 }
 

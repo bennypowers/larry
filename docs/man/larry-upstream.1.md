@@ -69,6 +69,16 @@ Dependencies are always scanned; `-v` controls whether insignificant rows
 Results are displayed as a colored table with columns: PACKAGE, CURRENT,
 LATEST, STATUS, SOURCE.
 
+The STATUS column reports one of: OUTDATED, UP-TO-DATE, AHEAD, NEWER-TAG,
+LIVE, DEPRECATED, HAS-RELEASE, CHECK-TAG, MANUAL, ERROR, or UNKNOWN.
+ERROR (red) means the upstream provider was identified but version
+resolution failed — a network outage, API rate limit, or missing
+authentication; the error detail is shown in `--output json` and in the
+interactive detail pane. UNKNOWN (yellow) means the check could not be
+attempted at all (no remote-id, no provider match) and the package
+metadata needs fixing. In JSON output the statuses are the stable
+snake_case slugs `"error"` and `"unknown"`.
+
 ## EXAMPLES
 
 **Check all categories**

@@ -39,6 +39,12 @@ Phase 2 is therefore **parity and correctness**, not new surface area.
 
 ## Next up
 
+Plan 40 (ERROR status) ✅ done: `UNKNOWN` split into `ERROR` (provider
+identified, version resolution failed — red, retry/auth-worthy; JSON slug
+`"error"`) and `UNKNOWN` (check not attemptable — missing remote-id/provider
+match; fix metadata). Both significant; TUI rank CHECK-TAG < ERROR < UNKNOWN
+< DEPRECATED. See `plan/40-PLAN-UPSTREAM-ERROR-STATUS.md`.
+
 Plan 39 (ladybird turn-key) ✅ done: generic **patch dry-run** step in
 `prepare` (runs as the existing `Prefetch` hook — zero side effects on
 failure: Manifest restored, ebuild rolled back, bump aborts pre-commit), plus
@@ -157,6 +163,7 @@ stated acceptance check. Respect preconditions — the first four unblock the re
 - [x] `37-PLAN-TUI-MULTI-BUMP.md` - TUI `v` multi-select: combined multi-package bump, one commit, rollback on any failure, suggested commit message with edit dialog (textinput + $EDITOR). `larry bump pkg1 pkg2 ...` CLI mode. | 36 |
 - [x] `38-PLAN-TEST-EMERGE-IMAGE-UPDATE.md` - `test --emerge` image freshness (24 h netiquette), host-repo sync source detection, `larry test sync [--force]`. | 27a, 27b |
 - [x] `39-PLAN-LADYBIRD-TURNKEY.md` - Patch dry-run step (Prefetch hook, `ebuild.ExtractPatches`, epatch-matching `-p1` dry-runs, `patch_check` opt-out); ladybird overlay: unversioned patches, tag-only identity, pin re-derivation + asset re-hosting in `.larry/prepare.sh`. | 21, 22a, 25a, 38 |
+- [x] `40-PLAN-UPSTREAM-ERROR-STATUS.md` - Split ERROR (resolution attempted, failed) out of UNKNOWN (check not attemptable): red status, `"error"` JSON slug (schema stays 1), TUI rank, docs + man. | 17a, 19, 34, 36 |
 
 
 ## Module structure

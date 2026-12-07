@@ -54,6 +54,21 @@ func sampleResults() []upstream.UpstreamResult {
 	}
 }
 
+// TestStatusRank_ErrorUrgency — ERROR sorts above UNKNOWN (it means a check
+// was attempted and failed: retry or fix auth) and below CHECK-TAG, matching
+// how much a human wants to act on each status.
+func TestStatusRank_ErrorUrgency(t *testing.T) {
+	if statusRank(upstream.StatusCheckTag) >= statusRank(upstream.StatusError) {
+		t.Error("CHECK-TAG must rank above ERROR")
+	}
+	if statusRank(upstream.StatusError) >= statusRank(upstream.StatusUnknown) {
+		t.Error("ERROR must rank above UNKNOWN")
+	}
+	if statusRank(upstream.StatusUnknown) >= statusRank(upstream.StatusDeprecated) {
+		t.Error("UNKNOWN must rank above DEPRECATED")
+	}
+}
+
 func TestUpstreamModel_InitialViewShowsSpinner(t *testing.T) {
 	m, _ := newModelForTest(t, false)
 	view := m.View()

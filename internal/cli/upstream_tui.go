@@ -212,22 +212,24 @@ func statusRank(s upstream.Status) int {
 		return 1
 	case upstream.StatusCheckTag:
 		return 2
-	case upstream.StatusDeprecated:
+	case upstream.StatusError:
 		return 3
 	case upstream.StatusUnknown:
 		return 4
-	case upstream.StatusNewerTag:
+	case upstream.StatusDeprecated:
 		return 5
-	case upstream.StatusAhead:
+	case upstream.StatusNewerTag:
 		return 6
-	case upstream.StatusLive:
+	case upstream.StatusAhead:
 		return 7
-	case upstream.StatusUpToDate:
+	case upstream.StatusLive:
 		return 8
-	case upstream.StatusManual:
+	case upstream.StatusUpToDate:
 		return 9
+	case upstream.StatusManual:
+		return 10
 	}
-	return 10
+	return 11
 }
 
 // actionStep is one checklist entry in the running-action view.

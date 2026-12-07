@@ -208,8 +208,24 @@ Results are displayed as a colored table:
 | PACKAGE | Category/package name |
 | CURRENT | Installed version |
 | LATEST | Latest upstream version |
-| STATUS | UP-TO-DATE (green), OUTDATED (red), LIVE (blue), UNKNOWN (yellow) |
+| STATUS | UP-TO-DATE (green), OUTDATED (orange), LIVE (blue), ERROR (red), UNKNOWN (yellow) |
 | SOURCE | Upstream source provider |
+
+Statuses describe the outcome of the check:
+
+| Status | Meaning |
+|--------|---------|
+| `UP-TO-DATE` | Current version matches the latest upstream |
+| `OUTDATED` | A newer upstream version exists |
+| `AHEAD` | Current version is newer than the latest upstream |
+| `NEWER-TAG` | A newer tag exists but the current version is not outdated |
+| `LIVE` | Live (9999) ebuild |
+| `DEPRECATED` | Package is deprecated or renamed (`TARGET` column shows the successor) |
+| `HAS-RELEASE` | Live ebuild, but upstream has cut a release |
+| `CHECK-TAG` | Only a non-version-like tag was found; needs a human |
+| `MANUAL` | Package opted out of checks (`check: false`) |
+| `ERROR` | Provider identified but version resolution failed (network, API, rate limit) — worth retrying or checking auth; the `error` field (JSON) / detail pane carries the cause |
+| `UNKNOWN` | The check could not even be attempted: no remote-id, no provider match, or unparseable ebuild — fix the package metadata |
 
 ### Per-package upstream rules
 
