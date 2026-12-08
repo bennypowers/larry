@@ -245,6 +245,11 @@ func PrepareVendored(ei *ebuild.EbuildInfo, cfg *PrepareConfig) error {
 	}
 	distdir := cfg.Distdir
 
+	// Dependency uploads need owner/repo — fail with a message that names
+	// the config key instead of the generic splitOwnerRepo complaint.
+	if cfg.GitHubRepo == "" {
+		return fmt.Errorf("vendored: dependency uploads need a GitHub repo — set github_repo in the larry config (owner/repo) or point a git remote at GitHub")
+	}
 	owner, repoName, err := splitOwnerRepo(cfg.GitHubRepo)
 	if err != nil {
 		return fmt.Errorf("vendored: %w", err)
@@ -315,7 +320,7 @@ func PrepareVendored(ei *ebuild.EbuildInfo, cfg *PrepareConfig) error {
 		}
 
 		// Upload to GitHub release via the shared client (plan 45).
-		if err := gh.EnsureRelease(owner, repoName, ei.Pkg); err != nil {
+		if err := gh.EnsureReleaseWithDescription(owner, repoName, ei.Pkg, ei.Pkg+" deps", "vendored dependency cache for "+ei.Pkg); err != nil {
 			return fmt.Errorf("ensure release %s: %w", ei.Pkg, err)
 		}
 		if err := gh.UploadAsset(owner, repoName, ei.Pkg, outputTarball, ds.DistName); err != nil {

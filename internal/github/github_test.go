@@ -423,6 +423,11 @@ func TestIsNotFound(t *testing.T) {
 		{"plain_error_not_found", fmt.Errorf("release not found"), true},
 		{"plain_error_auth", fmt.Errorf("gh: authentication required"), false},
 		{"exit_error_empty_stderr", &exec.ExitError{}, false},
+		{"plain_error_http404", fmt.Errorf("gh api: HTTP 404: Not Found"), false},
+		{"exit1_http404_stderr", func() error {
+			_, err := exec.Command("sh", "-c", "echo 'HTTP 404: Not Found' >&2; exit 1").Output()
+			return err
+		}(), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -735,3 +740,28 @@ func TestLatestReleaseTag_SortsByVersion_Mixed(t *testing.T) {
 		t.Errorf("tag = %q, want v1.2.3", tag)
 	}
 }
+
+// TestEnsureReleaseWithDescription verifies the custom title/notes path used
+// by the dependency-upload pipelines (vendored/go/npm): the release is
+// created with the caller's title and --notes instead of --generate-notes.
+func TestEnsureReleaseWithDescription(t *testing.T) {
+	stub := NewStubRunner()
+	stub.Errors["gh release view v1.0.0 -R foo/bar"] = notFoundGHError(t)
+
+	rec := newArgvRecorder(stub)
+	c := NewClientWithRunner(rec)
+	err := c.EnsureReleaseWithDescription("foo", "bar", "v1.0.0", "pkg deps", "vendored dependency cache for pkg")
+	if err != nil {
+		t.Fatalf("EnsureReleaseWithDescription(): %v", err)
+	}
+	if !rec.ran("gh release create v1.0.0 --title pkg deps --notes vendored dependency cache for pkg -R foo/bar") {
+		t.Errorf("expected custom title/notes create, ran: %v", rec.argv)
+	}
+	if rec.ran("gh release create v1.0.0 --title v1.0.0 --generate-notes -R foo/bar") {
+		t.Errorf("must not fall back to the generated-notes create, ran: %v", rec.argv)
+	}
+}
+
+// TestIsNotFound_HTTP404NotMisread pins the access-error guard: gh reports
+// private/restricted repos as "HTTP 404: Not Found" — that is an auth/scoping
+// problem, not a missing release, and must not trigger a create attempt.

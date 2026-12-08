@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
+	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
 
@@ -15,6 +17,23 @@ import (
 // It also sets os.Args and resets test-specific flags so that
 // bare phase flag parsing (splitPhaseFlags) works correctly.
 func execCmd(t *testing.T, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	return execCmdCtx(t, context.Background(), args)
+}
+
+// execCmdWithSeams runs the command with per-invocation test seams injected
+// through the cobra context — no package-level mutable state, so
+// seam-using tests are safe under t.Parallel (unlike execCmd itself, which
+// still swaps os.Args and resets flag globals).
+func execCmdWithSeams(t *testing.T, seams cliSeams, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	return execCmdCtx(t, withCliSeams(context.Background(), seams), args)
+}
+
+// execCmdCtx is the shared body of execCmd/execCmdWithSeams: it resets
+// process-global test state, builds a fresh root command, installs ctx on
+// the whole command tree and executes.
+func execCmdCtx(t *testing.T, ctx context.Context, args []string) (stdout, stderr string, err error) {
 	t.Helper()
 
 	// Set os.Args for splitPhaseFlags to parse bare --<phase> flags.
@@ -63,6 +82,12 @@ func execCmd(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	var outBuf, errBuf []byte
 	cmd := newRootCmd()
 
+	// Cobra caches the context it propagates to subcommands and never
+	// refreshes it (Find only fills a nil ctx), so a context from an
+	// earlier in-process run would leak into this one: install this run's
+	// ctx on every command in the tree, not just the root.
+	setCmdContexts(cmd, ctx)
+
 	// Capture output.
 	if outBuf == nil {
 		outBuf = make([]byte, 0)
@@ -83,6 +108,15 @@ func execCmd(t *testing.T, args ...string) (stdout, stderr string, err error) {
 // captureWriter implements io.Writer, appending to a byte slice.
 type captureWriter struct {
 	buf *[]byte
+}
+
+// setCmdContexts installs ctx on cmd and every descendant so a stale
+// context from a previous in-process command run cannot leak into this one.
+func setCmdContexts(cmd *cobra.Command, ctx context.Context) {
+	cmd.SetContext(ctx)
+	for _, sub := range cmd.Commands() {
+		setCmdContexts(sub, ctx)
+	}
 }
 
 func (w *captureWriter) Write(p []byte) (n int, err error) {

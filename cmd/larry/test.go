@@ -86,7 +86,7 @@ git or rsync mirror on the host is used when available.
 		if err != nil {
 			return fmt.Errorf("resolving overlay: %w", err)
 		}
-		if err := test.SyncImage(test.ResolveImageName(testImageName), overlayDir, testSyncForce, testPretend, nil, testProgressReporter(testProgress), testOutWriter(cmd)); err != nil {
+		if err := test.SyncImage(test.ResolveImageName(testImageName), overlayDir, testSyncForce, testPretend, cliSeamsFromCmd(cmd).runner, testProgressReporter(testProgress), testOutWriter(cmd)); err != nil {
 			return fmt.Errorf("test image sync failed: %w", err)
 		}
 		return nil
@@ -183,6 +183,7 @@ Subcommands:
 				UseFlags:  testUse,
 				Progress:  testProgressReporter(testProgress),
 				Stdout:    testOutWriter(cmd),
+				Runner:    cliSeamsFromCmd(cmd).runner,
 			}
 			err := test.TestContainer(ebuildPath, cfg, nil, testPretend)
 			if err != nil {
@@ -192,7 +193,7 @@ Subcommands:
 		} else {
 			// Local mode.
 			log.Info("Mode: local (phases %v)", testPhases)
-			runner := test.NewCmdRunner()
+			runner := cliSeamsFromCmd(cmd).runnerOr(test.NewCmdRunner())
 			testCfg := &test.TestLocalConfig{
 				Compile:       testCompile,
 				Merge:         testMerge,

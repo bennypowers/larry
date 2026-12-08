@@ -45,13 +45,11 @@ func TestTestCmd_EmergeDoesNotPassTTYFalse(t *testing.T) {
 	runner := newTestSyncRunner()
 	// Fresh image: the run path must not trigger a rebuild (plan 38).
 	runner.markImageFresh("larry-test", time.Hour)
-	test.TestRunnerForContainer = runner
-	defer func() { test.TestRunnerForContainer = nil }()
 
 	ov := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	_, stderr, err := execCmd(t, "test", "--emerge", "--overlay", ov, "dev-util/javy")
+	_, stderr, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--emerge", "--overlay", ov, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd: %v (stderr %q)", err, stderr)
 	}
@@ -73,14 +71,12 @@ func TestTestCmd_EmergeDoesNotPassTTYFalse(t *testing.T) {
 func TestTestCmd_CompileFlagReachesRunner(t *testing.T) {
 	// D1: --compile must produce clean fetch unpack compile.
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
 
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
-	_, _, err := execCmd(t, "test", "--compile", "--overlay", tmpOverlay, "dev-util/javy")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--compile", "--overlay", tmpOverlay, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd failed: %v", err)
 	}
@@ -102,13 +98,11 @@ func TestTestCmd_CompileFlagReachesRunner(t *testing.T) {
 func TestTestCmd_MergeFlagReachesRunner(t *testing.T) {
 	// D2: --merge produces clean fetch unpack compile install, NO qmerge.
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
-	_, _, err := execCmd(t, "test", "--merge", "--overlay", tmpOverlay, "dev-util/javy")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--merge", "--overlay", tmpOverlay, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd failed: %v", err)
 	}
@@ -130,13 +124,11 @@ func TestTestCmd_MergeFlagReachesRunner(t *testing.T) {
 func TestTestCmd_PhaseFlagReachesRunner(t *testing.T) {
 	// --phase values override compile/merge.
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
-	_, _, err := execCmd(t, "test", "--phase", "fetch", "--phase", "unpack", "--overlay", tmpOverlay, "dev-util/javy")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--phase", "fetch", "--phase", "unpack", "--overlay", tmpOverlay, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd failed: %v", err)
 	}
@@ -159,13 +151,11 @@ func TestTestCmd_ShortFlags(t *testing.T) {
 	// Test -c (compile)
 	t.Run("short compile", func(t *testing.T) {
 		runner := &cmdStubRunner{}
-		test.TestRunnerForTest = runner
 		tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 			"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 		})
-		defer func() { test.TestRunnerForTest = nil }()
 
-		_, _, err := execCmd(t, "test", "-c", "--overlay", tmpOverlay, "dev-util/javy")
+		_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "-c", "--overlay", tmpOverlay, "dev-util/javy")
 		if err != nil {
 			t.Fatalf("execCmd failed: %v", err)
 		}
@@ -182,13 +172,11 @@ func TestTestCmd_ShortFlags(t *testing.T) {
 
 	t.Run("short merge", func(t *testing.T) {
 		runner := &cmdStubRunner{}
-		test.TestRunnerForTest = runner
 		tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 			"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 		})
-		defer func() { test.TestRunnerForTest = nil }()
 
-		_, _, err := execCmd(t, "test", "-m", "--overlay", tmpOverlay, "dev-util/javy")
+		_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "-m", "--overlay", tmpOverlay, "dev-util/javy")
 		if err != nil {
 			t.Fatalf("execCmd failed: %v", err)
 		}
@@ -205,13 +193,11 @@ func TestTestCmd_ShortFlags(t *testing.T) {
 
 	t.Run("short phase", func(t *testing.T) {
 		runner := &cmdStubRunner{}
-		test.TestRunnerForTest = runner
 		tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 			"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 		})
-		defer func() { test.TestRunnerForTest = nil }()
 
-		_, _, err := execCmd(t, "test", "-p", "fetch", "--overlay", tmpOverlay, "dev-util/javy")
+		_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "-p", "fetch", "--overlay", tmpOverlay, "dev-util/javy")
 		if err != nil {
 			t.Fatalf("execCmd failed: %v", err)
 		}
@@ -237,14 +223,12 @@ func TestTestCmd_SubprocessExitCodePropagates(t *testing.T) {
 	} else {
 		runner.Err = err
 	}
-	test.TestRunnerForTest = runner
 
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
-	_, _, err := execCmd(t, "test", "--overlay", tmpOverlay, "dev-util/javy")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--overlay", tmpOverlay, "dev-util/javy")
 	if err == nil {
 		t.Fatal("expected error from failing ebuild phase")
 	}
@@ -256,13 +240,11 @@ func TestTestCmd_SubprocessExitCodePropagates(t *testing.T) {
 func TestTestCmd_BarePhaseFlag(t *testing.T) {
 	// --prepare should be accepted as a bare phase flag.
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
-	_, _, err := execCmd(t, "test", "--prepare", "--overlay", tmpOverlay, "dev-util/javy")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--prepare", "--overlay", tmpOverlay, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd failed: %v", err)
 	}
@@ -279,13 +261,11 @@ func TestTestCmd_BarePhaseFlag(t *testing.T) {
 func TestTestCmd_UnknownFlagMessage(t *testing.T) {
 	// --bogus should produce "Unknown option or phase: --bogus" and zero calls.
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
-	_, stderr, err := execCmd(t, "test", "--bogus", "--overlay", tmpOverlay, "dev-util/javy")
+	_, stderr, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--bogus", "--overlay", tmpOverlay, "dev-util/javy")
 	// The error should be non-nil with the right message.
 	if err == nil {
 		t.Fatal("expected error for unknown flag")
@@ -306,14 +286,12 @@ func TestTestCmd_UnknownFlagMessage(t *testing.T) {
 func TestTestCmd_VersionedAtom(t *testing.T) {
 	// D12: dev-util/javy-8.1.1 should resolve to javy-8.1.1.ebuild.
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-8.1.1.ebuild": "EAPI=8\n",
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
-	_, _, err := execCmd(t, "test", "--pretend", "--overlay", tmpOverlay, "dev-util/javy-8.1.1")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--pretend", "--overlay", tmpOverlay, "dev-util/javy-8.1.1")
 	if err != nil {
 		t.Fatalf("execCmd failed: %v", err)
 	}
@@ -330,15 +308,13 @@ func TestTestCmd_VersionedAtom(t *testing.T) {
 func TestTestCmd_PicksHighestVersion(t *testing.T) {
 	// D12: dev-util/javy should resolve to javy-10.0.ebuild (highest).
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.0.ebuild":  "EAPI=8\n",
 		"dev-util/javy/javy-10.0.ebuild": "EAPI=8\n",
 		"dev-util/javy/javy-9999.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
-	_, _, err := execCmd(t, "test", "--pretend", "--overlay", tmpOverlay, "dev-util/javy")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--pretend", "--overlay", tmpOverlay, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd failed: %v", err)
 	}
@@ -351,13 +327,11 @@ func TestTestCmd_PicksHighestVersion(t *testing.T) {
 func TestTestCmd_Pretend(t *testing.T) {
 	// --pretend should print the command but not execute.
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
-	_, _, err := execCmd(t, "test", "--pretend", "--compile", "--overlay", tmpOverlay, "dev-util/javy")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--pretend", "--compile", "--overlay", tmpOverlay, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd failed: %v", err)
 	}
@@ -434,13 +408,11 @@ func TestTestCmd_UseFlagReachesContainer(t *testing.T) {
 
 func TestTestCmd_DryRunRejected(t *testing.T) {
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
-	_, _, err := execCmd(t, "test", "--dry-run", "--overlay", tmpOverlay, "dev-util/javy")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--dry-run", "--overlay", tmpOverlay, "dev-util/javy")
 	if err == nil {
 		t.Fatal("expected --dry-run to be rejected")
 	}
@@ -454,13 +426,11 @@ func TestTestCmd_DryRunRejected(t *testing.T) {
 
 func TestTestCmd_InvalidProgressRejected(t *testing.T) {
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
-	_, _, err := execCmd(t, "test", "--progress", "bogus", "--overlay", tmpOverlay, "dev-util/javy")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--progress", "bogus", "--overlay", tmpOverlay, "dev-util/javy")
 	if err == nil {
 		t.Fatal("expected invalid --progress to be rejected")
 	}
@@ -517,12 +487,10 @@ func syncOverlay(t *testing.T) string {
 
 func TestTestSync_FreshNoop(t *testing.T) {
 	runner := newTestSyncRunner()
-	test.TestRunnerForContainer = runner
-	defer func() { test.TestRunnerForContainer = nil }()
 	runner.markImageFresh("larry-test", time.Hour)
 
 	ov := syncOverlay(t)
-	stdout, _, err := execCmd(t, "test", "sync", "--overlay", ov)
+	stdout, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "sync", "--overlay", ov)
 	if err != nil {
 		t.Fatalf("execCmd: %v", err)
 	}
@@ -541,13 +509,11 @@ func TestTestSync_FreshNoop(t *testing.T) {
 
 func TestTestSync_StaleRebuilds(t *testing.T) {
 	runner := newTestSyncRunner()
-	test.TestRunnerForContainer = runner
-	defer func() { test.TestRunnerForContainer = nil }()
 	runner.markImageFresh("larry-test", 48*time.Hour)
 	stubHostSyncSource(runner)
 
 	ov := syncOverlay(t)
-	if _, _, err := execCmd(t, "test", "sync", "--overlay", ov); err != nil {
+	if _, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "sync", "--overlay", ov); err != nil {
 		t.Fatalf("execCmd: %v", err)
 	}
 	foundBuild := false
@@ -563,13 +529,11 @@ func TestTestSync_StaleRebuilds(t *testing.T) {
 
 func TestTestSync_ForceRebuildsFreshImage(t *testing.T) {
 	runner := newTestSyncRunner()
-	test.TestRunnerForContainer = runner
-	defer func() { test.TestRunnerForContainer = nil }()
 	runner.markImageFresh("larry-test", time.Minute)
 	stubHostSyncSource(runner)
 
 	ov := syncOverlay(t)
-	if _, _, err := execCmd(t, "test", "sync", "--force", "--overlay", ov); err != nil {
+	if _, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "sync", "--force", "--overlay", ov); err != nil {
 		t.Fatalf("execCmd: %v", err)
 	}
 	foundBuild := false
@@ -585,12 +549,10 @@ func TestTestSync_ForceRebuildsFreshImage(t *testing.T) {
 
 func TestTestSync_ImageFlagInherited(t *testing.T) {
 	runner := newTestSyncRunner()
-	test.TestRunnerForContainer = runner
-	defer func() { test.TestRunnerForContainer = nil }()
 	runner.markImageFresh("my-image", time.Hour)
 
 	ov := syncOverlay(t)
-	stdout, _, err := execCmd(t, "test", "--image", "my-image", "sync", "--overlay", ov)
+	stdout, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--image", "my-image", "sync", "--overlay", ov)
 	if err != nil {
 		t.Fatalf("execCmd: %v", err)
 	}
@@ -611,12 +573,10 @@ func TestTestSync_ImageFlagInherited(t *testing.T) {
 
 func TestTestSync_PretendNoPodmanCalls(t *testing.T) {
 	runner := newTestSyncRunner()
-	test.TestRunnerForContainer = runner
-	defer func() { test.TestRunnerForContainer = nil }()
 	runner.markImageFresh("larry-test", time.Hour)
 
 	ov := syncOverlay(t)
-	stdout, _, err := execCmd(t, "test", "--pretend", "sync", "--overlay", ov)
+	stdout, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--pretend", "sync", "--overlay", ov)
 	if err != nil {
 		t.Fatalf("execCmd: %v", err)
 	}
@@ -630,10 +590,8 @@ func TestTestSync_PretendNoPodmanCalls(t *testing.T) {
 
 func TestTestSync_UnknownFlagIsError(t *testing.T) {
 	runner := newTestSyncRunner()
-	test.TestRunnerForContainer = runner
-	defer func() { test.TestRunnerForContainer = nil }()
 
-	_, _, err := execCmd(t, "test", "sync", "--bogus")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "sync", "--bogus")
 	if err == nil {
 		t.Fatal("unknown flag on 'test sync' must be a hard error (strict parsing)")
 	}
@@ -644,10 +602,8 @@ func TestTestSync_UnknownFlagIsError(t *testing.T) {
 
 func TestTestSync_RejectsPackageArg(t *testing.T) {
 	runner := newTestSyncRunner()
-	test.TestRunnerForContainer = runner
-	defer func() { test.TestRunnerForContainer = nil }()
 
-	_, _, err := execCmd(t, "test", "sync", "dev-util/javy")
+	_, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "sync", "dev-util/javy")
 	if err == nil {
 		t.Fatal("'test sync <pkg>' must be rejected (sync takes no arguments)")
 	}
@@ -659,11 +615,9 @@ func TestTestSync_RejectsPackageArg(t *testing.T) {
 func TestTestSync_ParentStillRoutesPackage(t *testing.T) {
 	// 'larry test cat/pkg' must still run the parent command, not hit sync.
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
-	defer func() { test.TestRunnerForTest = nil }()
 	ov := fixtureOverlay(t, nil, map[string]string{"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n"})
 
-	if _, _, err := execCmd(t, "test", "--compile", "--overlay", ov, "dev-util/javy"); err != nil {
+	if _, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--compile", "--overlay", ov, "dev-util/javy"); err != nil {
 		t.Fatalf("execCmd: %v", err)
 	}
 	if len(runner.RunWithEnvCalls) != 1 {
@@ -718,14 +672,12 @@ func (r *testSyncRunner) markImageFresh(name string, age time.Duration) {
 
 func TestTestCmd_QuietSuppressesPretendBlock(t *testing.T) {
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
 	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
-	defer func() { test.TestRunnerForTest = nil }()
 
 	// Normal mode: the pretend block lands on the command's stdout buffer.
-	stdout, _, err := execCmd(t, "test", "--pretend", "--emerge", "--overlay", tmpOverlay, "dev-util/javy")
+	stdout, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--pretend", "--emerge", "--overlay", tmpOverlay, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd: %v", err)
 	}
@@ -737,7 +689,7 @@ func TestTestCmd_QuietSuppressesPretendBlock(t *testing.T) {
 	}
 
 	// --quiet: nothing user-facing reaches stdout.
-	quietOut, _, err := execCmd(t, "test", "--pretend", "--quiet", "--emerge", "--overlay", tmpOverlay, "dev-util/javy")
+	quietOut, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--pretend", "--quiet", "--emerge", "--overlay", tmpOverlay, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd --quiet: %v", err)
 	}
@@ -748,12 +700,10 @@ func TestTestCmd_QuietSuppressesPretendBlock(t *testing.T) {
 
 func TestTestSyncCmd_QuietSuppressesStatus(t *testing.T) {
 	runner := newTestSyncRunner()
-	test.TestRunnerForContainer = runner
-	defer func() { test.TestRunnerForContainer = nil }()
 	runner.markImageFresh("larry-test", time.Hour)
 
 	ov := syncOverlay(t)
-	stdout, _, err := execCmd(t, "test", "--quiet", "sync", "--overlay", ov)
+	stdout, _, err := execCmdWithSeams(t, cliSeams{runner: runner}, "test", "--quiet", "sync", "--overlay", ov)
 	if err != nil {
 		t.Fatalf("execCmd: %v", err)
 	}

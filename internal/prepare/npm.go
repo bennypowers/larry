@@ -185,7 +185,7 @@ func npmPrepare(ei *ebuild.EbuildInfo, cfg *PrepareConfig) (retErr error) {
 				}
 				output.Debug("asset created, uploading...")
 			}
-			if err := gh.EnsureRelease(owner, repoName, tag); err != nil {
+			if err := gh.EnsureReleaseWithDescription(owner, repoName, tag, ei.PN()+" deps", "npm dependency cache for "+ei.PN()); err != nil {
 				_ = Restore(ei.Path) // best-effort recovery after failure
 				return fmt.Errorf("npm: ensure release %s: %w", tag, err)
 			}

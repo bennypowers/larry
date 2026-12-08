@@ -49,14 +49,13 @@ func TestBump_CommitFailure_RollsBackWorktree(t *testing.T) {
 	prepare.ManifestRunner = func(string, []string, string, []string) error { return nil }
 	t.Cleanup(func() { prepare.ManifestRunner = origManifest })
 
-	// Inject a commit failure at the commit step.
-	origCommit := commitPkgDir
-	commitPkgDir = func(*git.Repo, string, string) (string, error) {
-		return "", errors.New("commit exploded")
-	}
-	t.Cleanup(func() { commitPkgDir = origCommit })
-
-	_, _, err := execCmd(t, "bump", "dev-util/alpha",
+	// Inject a commit failure at the commit step (per-invocation seam —
+	// no package-level mutable state).
+	_, _, err := execCmdWithSeams(t, cliSeams{
+		commitPkgDir: func(*git.Repo, string, string) (string, error) {
+			return "", errors.New("commit exploded")
+		},
+	}, "bump", "dev-util/alpha",
 		"--overlay", ov, "--distdir", t.TempDir(),
 		"--version", "2.0", "--quiet")
 	if err == nil {

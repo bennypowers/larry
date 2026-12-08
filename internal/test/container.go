@@ -22,6 +22,7 @@ type ContainerConfig struct {
 	UseFlags  string       // --use flag (comma or space separated; passed to the container as USE)
 	Progress  ProgressFunc // optional progress sink
 	Stdout    io.Writer    // user-facing output (nil = os.Stdout)
+	Runner    CmdRunner    // injectable subprocess runner (nil = the runner argument, else the real one)
 }
 
 // stdout returns the configured user-facing writer, defaulting to os.Stdout.
@@ -357,12 +358,10 @@ func containerfileSearchHint() string {
 // Plan 38 — image freshness gate and shared rebuild path
 // ---------------------------------------------------------------------------
 
-// defaultContainerRunner picks the runner the way TestContainer does: an
-// injected TestRunnerForContainer if present, else the real one.
+// defaultContainerRunner is the production runner. Test injection goes
+// through ContainerConfig.Runner or the runner parameter — never a package
+// global, so tests stay parallel-safe.
 func defaultContainerRunner() CmdRunner {
-	if TestRunnerForContainer != nil {
-		return TestRunnerForContainer
-	}
 	return &realRunner{}
 }
 
@@ -442,9 +441,6 @@ func SyncImage(imageName, overlay string, force, pretend bool, runner CmdRunner,
 // TestContainer — main entry point
 // ---------------------------------------------------------------------------
 
-// TestRunnerForContainer is an injectable runner for container tests (like TestRunnerForTest).
-var TestRunnerForContainer CmdRunner
-
 // TestContainer runs ebuild tests inside a container.
 // D4: pretend returns before any podman operations.
 // D8: nil guard is the first statement.
@@ -454,12 +450,13 @@ func TestContainer(ebuildPath string, cfg *ContainerConfig, runner CmdRunner, pr
 		cfg = &ContainerConfig{}
 	}
 
+	// Runner resolution: cfg.Runner (per-run injection) wins over the
+	// parameter, which wins over the real runner.
+	if cfg.Runner != nil {
+		runner = cfg.Runner
+	}
 	if runner == nil {
-		if TestRunnerForContainer != nil {
-			runner = TestRunnerForContainer
-		} else {
-			runner = &realRunner{}
-		}
+		runner = defaultContainerRunner()
 	}
 
 	// Check ebuild exists

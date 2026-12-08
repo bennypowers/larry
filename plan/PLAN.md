@@ -94,6 +94,25 @@ deletions land.
       test seam); README command table corrected (`larry manage`). See
       `plan/48-PLAN-REPO-HYGIENE.md`.
 
+Post-review fixes (2026-12 audit follow-up) ✅ done: five review findings
+remediated without a plan file (same treatment as the httpclient review
+follow-ups). (1) Test seams are per-invocation, not package globals:
+`test.TestRunnerForTest`/`TestRunnerForContainer` became `Runner` fields on
+`TestLocalConfig`/`ContainerConfig`, and cmd/larry's `commitPkgDir` var
+became a context-scoped `cliSeams` injected through cobra — `execCmdWithSeams`
+sets it per run, and the harness installs the context on the whole command
+tree because cobra caches subcommand contexts and never refreshes them
+(seam-using tests are now safe under `t.Parallel`; `prepare.ManifestRunner`
+remains a package global — ~100 swap sites, deliberately out of scope).
+(2) `IsNotFound` no longer misreads gh's `HTTP 404: Not Found` (private/
+restricted repos) as release-absent. (3) The deps-upload pipelines keep
+described releases again: new `EnsureReleaseWithDescription` (vendored/go/npm
+pass `"<pn> deps"` + a per-pipeline description; `--generate-notes` was a
+plan-45 regression). (4) Vendored prepare without `github_repo` fails naming
+the config key instead of `invalid GitHub repo ""`. (5) `extractHost` strips
+unbracketed IPv6 ports (`fd00::1:8080` → `fd00::1`); `defaultEnv` no longer
+re-appends `GITHUB_TOKEN` already in `os.Environ()`.
+
 Plan 43 (github client) ✅ done: `internal/github` is now the one gh client. New exported
 `IsNotFound` (moved from `prepare.ghReleaseNotFound`); `EnsureRelease` only falls through
 to `create` on a real not-found and propagates auth/network errors; `UploadAsset` implements

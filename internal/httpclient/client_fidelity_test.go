@@ -143,6 +143,11 @@ func TestExtractHost(t *testing.T) {
 		{"fragment", "https://example.com#frag", "example.com"},
 		{"ipv6 with port", "https://[::1]:8080/path", "::1"},
 		{"ipv6 bare", "https://[::1]/path", "::1"},
+		// Unbracketed v6:port is ambiguous (net.SplitHostPort: "too many
+		// colons"); the heuristic strips a numeric last segment only when
+		// there are 3+ colons, so a bare v6 with 2 colons survives.
+		{"ipv6 unbracketed with port", "fd00::1:8080/x", "fd00::1"},
+		{"ipv6 unbracketed bare (two colons)", "fd00::1", "fd00::1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

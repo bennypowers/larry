@@ -62,13 +62,9 @@ type Asset struct {
 }
 
 func defaultEnv() []string {
-	env := os.Environ()
-	// Ensure GITHUB_TOKEN is set from env (gh reads it directly)
-	token := os.Getenv("GITHUB_TOKEN")
-	if token != "" {
-		env = append(env, "GITHUB_TOKEN="+token)
-	}
-	return env
+	// gh reads GITHUB_TOKEN straight from its environment; os.Environ()
+	// already carries it when set — no re-append needed.
+	return os.Environ()
 }
 
 // gh runs a gh CLI command and returns its combined output.
@@ -214,40 +210,59 @@ func (c *Client) PrereleaseReleaseTags(owner, repo string) (map[string]bool, err
 // which only exec.Cmd.Output captures — callers must probe through an
 // Output-based path (e.g. Client.gh), never Cmd.Run, or stderr is nil and
 // a genuine not-found is misread as a hard failure. Stub runners produce
-// plain errors, so a not-found-shaped message also counts; every other
-// error (auth, network, rate limit) is a real failure and must not be
-// reinterpreted as "the release does not exist".
+// plain errors, so a not-found-shaped message also counts.
+//
+// HTTP-layer 404s ("HTTP 404: Not Found" — gh's answer for private or
+// restricted repos) are an access problem, not a missing release: they are
+// never not-found, because creating a release on top of an access error
+// would only produce a more confusing failure. Every other error (auth,
+// network, rate limit) is a real failure and must not be reinterpreted as
+// "the release does not exist".
 func IsNotFound(err error) bool {
 	if err == nil {
 		return false
 	}
+	msg := strings.ToLower(err.Error())
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		if exitErr.ExitCode() != 1 {
 			return false
 		}
-		stderr := strings.ToLower(string(exitErr.Stderr)) + " " + strings.ToLower(err.Error())
-		return strings.Contains(stderr, "not found")
+		msg = strings.ToLower(string(exitErr.Stderr)) + " " + msg
 	}
-	return strings.Contains(strings.ToLower(err.Error()), "not found")
+	if strings.Contains(msg, "404") {
+		return false
+	}
+	return strings.Contains(msg, "not found")
 }
 
 // EnsureRelease ensures a GitHub release exists for the given tag.
-// If the release does not exist, creates it with gh release create.
+// If the release does not exist, creates it with gh release create
+// (--title <tag>, generated notes).
 // Any `gh release view` failure that is not the not-found shape (auth,
 // network, missing gh) propagates — creating a release on top of an auth
 // error would only produce a more confusing failure.
 func (c *Client) EnsureRelease(owner, repo, tag string) error {
+	return c.ensureRelease(owner, repo, tag, []string{"--title", tag, "--generate-notes"})
+}
+
+// EnsureReleaseWithDescription is EnsureRelease with an explicit release
+// title and notes — the dependency-upload pipelines (vendored/go/npm)
+// describe their release assets, and --generate-notes would bury that.
+func (c *Client) EnsureReleaseWithDescription(owner, repo, tag, title, description string) error {
+	return c.ensureRelease(owner, repo, tag, []string{"--title", title, "--notes", description})
+}
+
+func (c *Client) ensureRelease(owner, repo, tag string, createArgs []string) error {
 	// Probe through gh (Output) — Cmd.Run would leave ExitError.Stderr nil,
 	// defeating the IsNotFound discrimination below.
 	if _, err := c.gh("release", "view", tag, "-R", owner+"/"+repo); err != nil {
 		if !IsNotFound(err) {
 			return fmt.Errorf("gh release view %s: %w", tag, err)
 		}
-		cmd := exec.Command("gh", "release", "create", tag,
-			"--title", tag,
-			"--generate-notes",
-			"-R", owner+"/"+repo)
+		args := append([]string{"release", "create", tag}, createArgs...)
+		args = append(args, "-R", owner+"/"+repo)
+		cmd := exec.Command("gh", args...)
 		cmd.Env = c.env
 		if err := c.runner.Run(cmd); err != nil {
 			return fmt.Errorf("gh release create %s: %w", tag, err)

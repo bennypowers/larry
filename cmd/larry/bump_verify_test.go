@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"bennypowers.dev/larry/internal/prepare"
-	"bennypowers.dev/larry/internal/test"
 )
 
 // Plan 41 T3 — bump --verify-compile: after prepare, run the local compile
@@ -16,8 +15,6 @@ import (
 
 func TestVerifyCompileEbuild_RunsCompilePhases(t *testing.T) {
 	runner := &cmdStubRunner{}
-	test.TestRunnerForTest = runner
-	t.Cleanup(func() { test.TestRunnerForTest = nil })
 
 	dir := t.TempDir()
 	pkgDir := filepath.Join(dir, "dev-util", "javy")
@@ -33,7 +30,7 @@ func TestVerifyCompileEbuild_RunsCompilePhases(t *testing.T) {
 		Distdir: t.TempDir(),
 		Overlay: dir,
 	}
-	if err := verifyCompileEbuild(ebuildPath, pcfg); err != nil {
+	if err := verifyCompileEbuild(ebuildPath, runner, pcfg); err != nil {
 		t.Fatalf("verifyCompileEbuild: %v", err)
 	}
 
@@ -57,8 +54,6 @@ func TestVerifyCompileEbuild_RunsCompilePhases(t *testing.T) {
 func TestVerifyCompileEbuild_PropagatesFailure(t *testing.T) {
 	boom := fmt.Errorf("compile exploded")
 	runner := &cmdStubRunner{Err: boom}
-	test.TestRunnerForTest = runner
-	t.Cleanup(func() { test.TestRunnerForTest = nil })
 
 	dir := t.TempDir()
 	pkgDir := filepath.Join(dir, "dev-util", "javy")
@@ -71,7 +66,7 @@ func TestVerifyCompileEbuild_PropagatesFailure(t *testing.T) {
 	}
 
 	pcfg := &prepare.PrepareConfig{Distdir: t.TempDir(), Overlay: dir}
-	err := verifyCompileEbuild(ebuildPath, pcfg)
+	err := verifyCompileEbuild(ebuildPath, runner, pcfg)
 	if err == nil {
 		t.Fatal("expected the compile failure to propagate")
 	}

@@ -34,9 +34,6 @@ func NewCmdRunner() CmdRunner {
 	return &runner{}
 }
 
-// For testing: when non-nil, TestLocalWithConfig uses this runner instead of NewCmdRunner.
-var TestRunnerForTest CmdRunner
-
 func (r *runner) Run(name string, args ...string) error {
 	output.Tracef("exec: %s %s", name, strings.Join(args, " "))
 	cmd := exec.Command(name, args...)
@@ -173,6 +170,7 @@ type TestLocalConfig struct {
 	Log           *output.Logger // logger (may be nil — TestLocal creates a default)
 	Progress      ProgressFunc   // optional progress sink
 	Stdout        io.Writer      // user-facing output (nil = os.Stdout)
+	Runner        CmdRunner      // injectable subprocess runner (nil = the runner argument, else the real one)
 }
 
 // stdout returns the configured user-facing writer, defaulting to os.Stdout.
@@ -193,10 +191,15 @@ func TestLocal(ebuildPath string, phases []string, runner CmdRunner, pretend boo
 }
 
 // TestLocalWithConfig runs ebuild phases with full configuration.
+//
+// Runner resolution: cfg.Runner (per-run injection, parallel-safe) wins
+// over the runner parameter, which wins over the real os/exec runner.
 func TestLocalWithConfig(ebuildPath string, phases []string, runner CmdRunner, pretend bool, cfg *TestLocalConfig) error {
-	if TestRunnerForTest != nil {
-		runner = TestRunnerForTest
-	} else if runner == nil {
+	// Resolve the runner before anything else mutates cfg.
+	if cfg != nil && cfg.Runner != nil {
+		runner = cfg.Runner
+	}
+	if runner == nil {
 		runner = NewCmdRunner()
 	}
 

@@ -146,7 +146,7 @@ func PrepareGo(ei *ebuild.EbuildInfo, cfg *PrepareConfig) (retErr error) {
 				return fmt.Errorf("go: %w", err)
 			}
 			gh := github.NewClientWithRunner(runner)
-			if err := gh.EnsureRelease(ghOwner, ghRepoName, tag); err != nil {
+			if err := gh.EnsureReleaseWithDescription(ghOwner, ghRepoName, tag, ei.PN()+" deps", "go dependency cache for "+ei.PN()); err != nil {
 				return fmt.Errorf("go: ensure release %s: %w", tag, err)
 			}
 			if err := gh.UploadAsset(ghOwner, ghRepoName, tag, outPath, filepath.Base(outPath)); err != nil {

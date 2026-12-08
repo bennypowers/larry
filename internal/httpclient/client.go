@@ -241,10 +241,33 @@ func extractHost(rawURL string) string {
 	if i := strings.LastIndex(host, "@"); i >= 0 {
 		host = host[i+1:]
 	}
-	// Strip port (handles [v6]:port and v6:port forms).
+	// Strip port. Bracketed forms ([v6]:port) go through SplitHostPort;
+	// unbracketed v6:port fails it with "too many colons", so fall back to
+	// a heuristic: with 3+ colons and an all-digit final segment of 1–5
+	// digits, treat that segment as the port. A bare v6 with fewer colons
+	// (fd00::1) is untouched; a pathological 8-group address ending in a
+	// short digit group would lose its last group, which only splits a
+	// rate-limit bucket — harmless.
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
+	} else if n := strings.Count(host, ":"); n >= 3 {
+		if i := strings.LastIndex(host, ":"); i >= 0 && isNumericPort(host[i+1:]) {
+			host = host[:i]
+		}
 	}
 	host = strings.Trim(host, "[]")
 	return strings.ToLower(host)
+}
+
+// isNumericPort reports whether s is a plausible TCP port: 1–5 ASCII digits.
+func isNumericPort(s string) bool {
+	if len(s) == 0 || len(s) > 5 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

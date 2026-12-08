@@ -88,12 +88,6 @@ func init() {
 	bumpCmd.RunE = runBump
 }
 
-// commitPkgDir stages and commits the changes under a package directory.
-// Tests replace it to inject commit failures (plan 45 T5).
-var commitPkgDir = func(repo *git.Repo, msg, dir string) (string, error) {
-	return repo.CommitWithDir(msg, dir)
-}
-
 func runBump(cmd *cobra.Command, args []string) error {
 	if err := validateProgressMode(bumpProgress); err != nil {
 		return err
@@ -160,6 +154,7 @@ func runBump(cmd *cobra.Command, args []string) error {
 	}
 	progress.start(bumpSteps...)
 
+	seams := cliSeamsFromCmd(cmd)
 	repo, err := git.Open(overlayRoot)
 	if err != nil {
 		progress.step("bump", stepFailed)
@@ -274,7 +269,7 @@ func runBump(cmd *cobra.Command, args []string) error {
 	if bumpVerifyCompile {
 		progress.step("verify-compile", stepRunning)
 		progress.detail("verify-compile: " + filepath.Base(result.NewFile))
-		if err := verifyCompileEbuild(result.NewFile, pcfg); err != nil {
+		if err := verifyCompileEbuild(result.NewFile, seams.runnerOr(test.NewCmdRunner()), pcfg); err != nil {
 			_ = os.Remove(result.NewFile) // best-effort cleanup on verify failure
 			progress.step("verify-compile", stepFailed)
 			progress.fail(err)
@@ -295,7 +290,7 @@ func runBump(cmd *cobra.Command, args []string) error {
 			msg = fmt.Sprintf("bump(%s): %s", pkgName, result.NewVersion)
 		}
 		progress.step("commit", stepRunning)
-		commitHash, err := commitPkgDir(repo, msg, pkgName)
+		commitHash, err := seams.commitPkgDirOr(repo, msg, pkgName)
 		if err != nil {
 			progress.step("commit", stepFailed)
 			progress.fail(err)
@@ -465,7 +460,7 @@ func runBumpMulti(cmd *cobra.Command, overlayRoot string, args []string) error {
 			verifyStep := "verify-compile: " + pkg
 			progress.step(verifyStep, stepRunning)
 			progress.detail("verify-compile: " + filepath.Base(result.NewFile))
-			if err := verifyCompileEbuild(result.NewFile, pcfg); err != nil {
+			if err := verifyCompileEbuild(result.NewFile, cliSeamsFromCmd(cmd).runnerOr(test.NewCmdRunner()), pcfg); err != nil {
 				_ = os.Remove(result.NewFile)
 				return rollback(verifyStep, fmt.Errorf("verify-compile %s: %w", pkg, err))
 			}
@@ -505,8 +500,8 @@ func runBumpMulti(cmd *cobra.Command, overlayRoot string, args []string) error {
 // verifyCompileEbuild runs the local ebuild phases clean fetch unpack
 // compile against a freshly bumped ebuild (bump --verify-compile). The
 // subprocess exit code propagates unchanged via the returned ExitError.
-func verifyCompileEbuild(ebuildPath string, pcfg *prepare.PrepareConfig) error {
-	return test.TestLocalWithConfig(ebuildPath, nil, test.NewCmdRunner(), false, &test.TestLocalConfig{
+func verifyCompileEbuild(ebuildPath string, cmdRunner test.CmdRunner, pcfg *prepare.PrepareConfig) error {
+	return test.TestLocalWithConfig(ebuildPath, nil, cmdRunner, false, &test.TestLocalConfig{
 		Compile: true,
 		Overlay: pcfg.Overlay,
 		Distdir: pcfg.Distdir,

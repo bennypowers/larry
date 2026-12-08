@@ -341,3 +341,33 @@ func TestPrepareDir_FailureBare_StillWritesStderr(t *testing.T) {
 		t.Errorf("bare config stderr = %q, want the failure named (CLI fallback)", out)
 	}
 }
+
+// TestPrepareVendored_MissingGitHubRepoNamesKey: the vendored pipeline needs
+// owner/repo for its dependency uploads. An empty cfg.GitHubRepo must fail
+// with an error that names the config key, not the generic
+// `invalid GitHub repo ""` from splitOwnerRepo.
+func TestPrepareVendored_MissingGitHubRepoNamesKey(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "pkg")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ebuildPath := writeEbuildFile(t, dir, "pkg-1.0.0.ebuild", `EAPI=8
+SRC_URI="https://github.com/o/pkg/releases/download/v1.0.0/pkg-deps.tar.xz"
+`)
+	ei := &ebuild.EbuildInfo{
+		Path:     ebuildPath,
+		Category: "test",
+		Pkg:      "pkg",
+		PVVal:    "1.0.0",
+		PVal:     "pkg-1.0.0",
+		SRC_URI:  "https://github.com/o/pkg/releases/download/v1.0.0/pkg-deps.tar.xz",
+		Raw:      "SRC_URI=\"https://github.com/o/pkg/releases/download/v1.0.0/pkg-deps.tar.xz\"",
+	}
+	err := PrepareVendored(ei, &PrepareConfig{Distdir: t.TempDir(), GitHubRepo: ""})
+	if err == nil {
+		t.Fatal("PrepareVendored without a GitHub repo must error")
+	}
+	if !strings.Contains(err.Error(), "github_repo") {
+		t.Errorf("error = %v, want it to name the github_repo config key", err)
+	}
+}
