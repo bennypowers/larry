@@ -13,6 +13,7 @@ import (
 
 	"bennypowers.dev/larry/internal/atom"
 	"bennypowers.dev/larry/internal/ebuild"
+	"bennypowers.dev/larry/internal/httpclient"
 	"bennypowers.dev/larry/internal/larryconfig"
 )
 
@@ -94,7 +95,7 @@ func ensureDistfile(distdir, url, name string, client *http.Client) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "larry")
+	req.Header.Set("User-Agent", httpclient.UserAgent())
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("fetch %s: %w", name, err)

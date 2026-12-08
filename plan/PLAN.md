@@ -39,6 +39,43 @@ Phase 2 is therefore **parity and correctness**, not new surface area.
 
 ## Next up
 
+**Review remediation (2026-12 audit) — plans 42–48, execute in order.**
+A systematic review (duplication, bugs, security, maintenance) produced
+seven plans, one per package group. `httpclient` request-fidelity bugs
+(dropped headers, empty retry bodies) and `github.Client` defects
+(misclassified errors, missing `--repo`, ignored clobber) are the
+highest-severity items; 45 consumes 43; 48 runs last after the dead-code
+deletions land.
+
+- [x] `42-PLAN-HTTPCLIENT-FIDELITY.md` — ✅ done: `Do`/`DoWithRetry` clone the
+      prototype request per attempt (headers survive), buffer the body once
+      (8 MiB cap) for replay on retry, `extractHost` normalizes scheme case /
+      userinfo / port (one rate-limit bucket per host), UA is
+      `larry/<version.BuildVersion>` injected via Makefile ldflags; sourcehut
+      test asserts `Content-Type: application/json` on the wire.
+- [ ] `43-PLAN-GITHUB-CLIENT.md` — `internal/github`: one gh client —
+      not-found discrimination, digest-aware upload, `--repo` everywhere
+- [ ] `44-PLAN-EBUILD-PARSER-UNIFICATION.md` — `internal/ebuild` +
+      `internal/upstream`: kill the three ebuild-info parsers and the
+      second variable map; fix `splitSRCURI` + `mirror://` mappings
+- [ ] `45-PLAN-PREPARE-HARDENING.md` — `internal/prepare` + bump:
+      gh-copy deletion, distdir hard-error, sandbox whitelist, `.bak`
+      clobber guard, single-bump rollback, AGENTS.md manifest-rule
+      reconciliation
+- [ ] `46-PLAN-PROVIDERS-CORRECTNESS.md` — `internal/providers` +
+      `internal/version`: SourceHut endpoint verdict, tag-prefix stripping
+      moved to per-package config
+- [ ] `47-PLAN-OUTPUT-PLUMBING.md` — `internal/test`, `internal/git`,
+      `cmd/larry`: no bare `fmt.Print*`; writers via config structs
+- [ ] `48-PLAN-REPO-HYGIENE.md` — junk fixtures in `internal/bump`,
+      root-level test package, dead-export sweep (runs last)
+
+Plan 42 (httpclient fidelity) ✅ done: prototype-clone request path in
+`internal/httpclient` — caller headers and context survive, retry replays the
+buffered body, rate-limit keys are bare lowercased hostnames, and the
+User-Agent comes from `version.BuildVersion` (ldflags-injected; also feeds
+`larry --version`). See `plan/42-PLAN-HTTPCLIENT-FIDELITY.md`.
+
 Plan 41 (patch detection + verify-compile) ✅ done: bump-time patch
 detection now covers more than the `PATCHES` array. New
 `ebuild.DetectPatchRefs` merges three sources: `PATCHES=(...)` entries,

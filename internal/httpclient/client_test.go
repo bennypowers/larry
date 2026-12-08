@@ -378,26 +378,5 @@ func TestGetWithRetry_ServerErrorAfter429(t *testing.T) {
 		t.Errorf("expected %d requests, got %d", expectedCalls, called)
 	}
 }
-
-// ---- extractHost Tests ----
-
-func TestExtractHost(t *testing.T) {
-	tests := []struct {
-		url  string
-		want string
-	}{
-		{"https://api.example.com/v1/packages", "api.example.com"},
-		{"https://api.example.com", "api.example.com"},
-		{"http://localhost:8080/test", "localhost:8080"},
-		{"https://pypi.org/pypi/requests/json", "pypi.org"},
-		{"https://registry.npmjs.org/lodash", "registry.npmjs.org"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.url, func(t *testing.T) {
-			got := extractHost(tt.url)
-			if got != tt.want {
-				t.Errorf("extractHost(%q) = %q, want %q", tt.url, got, tt.want)
-			}
-		})
-	}
-}
+// TestExtractHost moved to client_fidelity_test.go (plan 42): the table now
+// covers uppercase schemes, userinfo, and port stripping.

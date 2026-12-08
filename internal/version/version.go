@@ -7,6 +7,12 @@ import (
 	"strings"
 )
 
+// BuildVersion is the larry version string reported to upstream servers
+// (User-Agent) and by `larry --version`. It is injected at build time via
+// -ldflags "-X bennypowers.dev/larry/internal/version.BuildVersion=x.y.z"
+// (see the Makefile). Unlinked dev builds report "dev".
+var BuildVersion = "dev"
+
 // SuffixType represents a version suffix.
 type SuffixType int
 

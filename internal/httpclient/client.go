@@ -1,9 +1,10 @@
 package httpclient
 
 import (
-	"context"
+	"bytes"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -11,7 +12,18 @@ import (
 	"bennypowers.dev/larry/internal/output"
 	"bennypowers.dev/larry/internal/ratelimit"
 	"bennypowers.dev/larry/internal/remoteid"
+	"bennypowers.dev/larry/internal/version"
 )
+
+// maxReplayBodyBytes caps the request body buffered for retry replay. These
+// are API JSON calls, not distfiles: anything streaming larger than this
+// must not go through Do/DoWithRetry.
+const maxReplayBodyBytes = 8 << 20
+
+// UserAgent returns the User-Agent value for larry HTTP requests:
+// "larry/<version>" with the version injected at build time into
+// version.BuildVersion.
+func UserAgent() string { return "larry/" + version.BuildVersion }
 
 // Client wraps an http.Client with rate-limit helpers.
 type Client struct {
@@ -63,45 +75,83 @@ func NewClientWithLimiterAndTransport(rl *ratelimit.RateLimiter, transport http.
 
 // Get performs a GET request with rate limiting.
 func (c *Client) Get(url string) (*http.Response, error) {
-	return c.doWithRateLimit(http.MethodGet, url, nil)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.Do(req)
 }
 
 // Do performs an HTTP request with rate limiting.
+//
+// req is a prototype: it is cloned per attempt, so headers, context and
+// method all survive, and the request body — if any — is buffered in memory
+// (bounded by maxReplayBodyBytes) so DoWithRetry can replay it. Response
+// bodies stream normally. Do not use Do for distfile downloads or any
+// streaming request body: those must stream end-to-end and must not pass
+// through this path.
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
-	host := req.URL.Host
-	if host == "" {
-		host = req.Host
-	}
-	if host == "" {
-		return nil, fmt.Errorf("no host in request")
-	}
-	var body io.Reader
-	if req.Body != nil {
-		body = req.Body
-	}
-	return c.doWithRateLimit(req.Method, req.URL.String(), body)
+	return c.doWithRateLimit(req)
 }
 
 // GetWithRetry performs a GET request with rate limiting and retry on 5xx/429.
 func (c *Client) GetWithRetry(url string) (*http.Response, error) {
-	host := extractHost(url)
-	return c.doWithRetry(host, http.MethodGet, url, nil)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.DoWithRetry(req)
 }
 
-// DoWithRetry performs an HTTP request with rate limiting and retry on 5xx/429.
+// DoWithRetry performs an HTTP request with rate limiting and retry on
+// 5xx/429. Like Do, req is a prototype cloned per attempt; the request body
+// is buffered once and replayed on every retry.
 func (c *Client) DoWithRetry(req *http.Request) (*http.Response, error) {
-	host := req.URL.Host
+	return c.doWithRetry(req)
+}
+
+// requestHost returns the rate-limit key for req: the bare, lowercased
+// hostname (no userinfo, no port), so host:443 and host share one bucket.
+func requestHost(req *http.Request) string {
+	host := extractHost(req.URL.String())
 	if host == "" {
 		host = req.Host
 	}
 	if host == "" {
-		return nil, fmt.Errorf("no host in request")
+		return ""
 	}
-	var body io.Reader
-	if req.Body != nil {
-		body = req.Body
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return strings.ToLower(h)
 	}
-	return c.doWithRetry(host, req.Method, req.URL.String(), body)
+	return strings.ToLower(host)
+}
+
+// prepareAttempt reads the prototype's body once (bounded) and returns a
+// builder that produces a fresh request per attempt with the shared
+// User-Agent set. Request bodies larger than maxReplayBodyBytes are an
+// error: streaming request bodies are not supported on this path.
+func prepareAttempt(req *http.Request) (func() *http.Request, error) {
+	var body []byte
+	if req.Body != nil && req.Body != http.NoBody {
+		var err error
+		body, err = io.ReadAll(io.LimitReader(req.Body, maxReplayBodyBytes+1))
+		if err != nil {
+			return nil, fmt.Errorf("read request body: %w", err)
+		}
+		_ = req.Body.Close()
+		if len(body) > maxReplayBodyBytes {
+			return nil, fmt.Errorf("request body exceeds %d bytes; streaming request bodies are not supported by Do/DoWithRetry", maxReplayBodyBytes)
+		}
+	}
+	return func() *http.Request {
+		clone := req.Clone(req.Context())
+		if body != nil {
+			clone.Body = io.NopCloser(bytes.NewReader(body))
+			clone.ContentLength = int64(len(body))
+		}
+		clone.Header.Set("User-Agent", UserAgent())
+		return clone
+	}, nil
 }
 
 // NewClientForProvider creates an HTTP client optimized for a specific provider type.
@@ -125,39 +175,45 @@ func ParseRateHeaders(resp *http.Response) map[string]string {
 	return headers
 }
 
-func (c *Client) doWithRateLimit(method, url string, body io.Reader) (*http.Response, error) {
-	host := extractHost(url)
+func (c *Client) doWithRateLimit(req *http.Request) (*http.Response, error) {
+	host := requestHost(req)
+	if host == "" {
+		return nil, fmt.Errorf("no host in request")
+	}
+	buildAttempt, err := prepareAttempt(req)
+	if err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	var resp *http.Response
-	err := c.rateLimiter.Do(context.TODO(), host, func() error {
-		req, err := http.NewRequest(method, url, body)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("User-Agent", "larry/0.1.0")
-		resp, err = c.http.Do(req)
-		return err
+	err = c.rateLimiter.Do(req.Context(), host, func() error {
+		var doErr error
+		resp, doErr = c.http.Do(buildAttempt())
+		return doErr
 	})
 	if resp != nil {
-		output.Tracef("http %s %s -> %d (%s)", method, url, resp.StatusCode, time.Since(start).Round(time.Millisecond))
+		output.Tracef("http %s %s -> %d (%s)", req.Method, req.URL.String(), resp.StatusCode, time.Since(start).Round(time.Millisecond))
 	} else {
-		output.Tracef("http %s %s -> error: %v (%s)", method, url, err, time.Since(start).Round(time.Millisecond))
+		output.Tracef("http %s %s -> error: %v (%s)", req.Method, req.URL.String(), err, time.Since(start).Round(time.Millisecond))
 	}
 	return resp, err
 }
 
-func (c *Client) doWithRetry(host, method, url string, body io.Reader) (*http.Response, error) {
+func (c *Client) doWithRetry(req *http.Request) (*http.Response, error) {
+	host := requestHost(req)
+	if host == "" {
+		return nil, fmt.Errorf("no host in request")
+	}
+	buildAttempt, err := prepareAttempt(req)
+	if err != nil {
+		return nil, err
+	}
 	var resp *http.Response
 	var lastErr error
 	for i := 0; i <= c.config.MaxRetries; i++ {
 		var reqErr error
-		reqErr = c.rateLimiter.Do(context.TODO(), host, func() error {
-			req, err := http.NewRequest(method, url, body)
-			if err != nil {
-				return err
-			}
-			req.Header.Set("User-Agent", "larry/0.1.0")
-			resp, reqErr = c.http.Do(req)
+		reqErr = c.rateLimiter.Do(req.Context(), host, func() error {
+			resp, reqErr = c.http.Do(buildAttempt())
 			return reqErr
 		})
 		if reqErr != nil {
@@ -186,19 +242,26 @@ func (c *Client) doWithRetry(host, method, url string, body io.Reader) (*http.Re
 	return nil, fmt.Errorf("after %d retries, last error: %w", c.config.MaxRetries, lastErr)
 }
 
-func extractHost(url string) string {
-	// Strip scheme
-	host := url
-	if idx := len("https://"); len(url) > idx && url[:idx] == "https://" {
-		host = url[idx:]
-	} else if idx := len("http://"); len(url) > idx && url[:idx] == "http://" {
-		host = url[idx:]
+// extractHost reduces a URL (or bare host[:port]) to the lowercase hostname:
+// scheme (any case), userinfo, port, path, query and fragment are all
+// stripped. IPv6 literals keep their bare address without brackets.
+func extractHost(rawURL string) string {
+	host := rawURL
+	if i := strings.Index(host, "://"); i >= 0 {
+		host = host[i+3:]
 	}
-	// Strip path: find first '/' after host
-	if idx := len(host); idx > 0 {
-		if slash := strings.Index(host, "/"); slash >= 0 {
-			host = host[:slash]
-		}
+	// Cut at the end of the authority component.
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
 	}
-	return host
+	// Strip userinfo.
+	if i := strings.LastIndex(host, "@"); i >= 0 {
+		host = host[i+1:]
+	}
+	// Strip port (handles [v6]:port and v6:port forms).
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	return strings.ToLower(host)
 }

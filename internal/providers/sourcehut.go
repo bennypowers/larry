@@ -151,6 +151,10 @@ func (p *SourceHutProvider) fetchViaGraphQL(rid remoteid.RemoteId, allowPrerelea
 	return nil, fmt.Errorf("sourcehut: no tags found for %s", rid.Path)
 }
 
+// sourceHutAPIURL is the GraphQL endpoint. A package-level var so tests can
+// point it at an httptest server; production code never reassigns it.
+var sourceHutAPIURL = "https://api.sr.ht/gitea"
+
 // queryUserRepositories performs one GraphQL request for all repositories of a
 // user. Both the single-repository and batch paths use it.
 func (p *SourceHutProvider) queryUserRepositories(user string) (*sourceHutGraphQLResponse, error) {
@@ -192,7 +196,7 @@ func (p *SourceHutProvider) queryUserRepositories(user string) (*sourceHutGraphQ
 		return nil, fmt.Errorf("sourcehut: failed to marshal request: %w", err)
 	}
 
-	apiURL := "https://api.sr.ht/gitea"
+	apiURL := sourceHutAPIURL
 	req, err := http.NewRequest("POST", apiURL, bytes.NewReader(jsonData))
 	if err != nil {
 		return nil, fmt.Errorf("sourcehut: failed to create request: %w", err)

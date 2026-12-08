@@ -7,6 +7,7 @@ import (
 	"bennypowers.dev/larry/internal/cli"
 	"bennypowers.dev/larry/internal/config"
 	"bennypowers.dev/larry/internal/output"
+	"bennypowers.dev/larry/internal/version"
 
 	"github.com/spf13/cobra"
 )
@@ -65,7 +66,7 @@ Run 'larry <command> --help' for command-specific details.
   larry prepare dev-python/requests
   larry test --compile dev-python/requests
   larry import --from gentoo dev-python/requests`,
-		Version:           "0.0.0-dev",
+		Version:           version.BuildVersion,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		PersistentPreRunE: persistentPreRunE,
