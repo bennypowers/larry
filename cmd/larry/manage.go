@@ -127,18 +127,13 @@ func runManage(cmd *cobra.Command, args []string) error {
 			_ = upstream.SaveResultSnapshot(snapshotPath, results)
 		},
 	})
-	// The commit message dialog can hand the terminal to $EDITOR. The program
-	// reads input through a swap reader that parks the read loop while the
-	// editor owns the tty, so keystrokes never split between the two.
+	// The commit message dialog can hand the terminal to $EDITOR. wireSuspend
+	// releases the input reader and the terminal for the editor's duration so
+	// keystrokes never split between the two.
 	input := &ttySwapReader{f: os.Stdin}
 	p := tea.NewProgram(m, tea.WithInput(input), tea.WithAltScreen(),
 		tea.WithOutput(cmd.OutOrStdout()))
-	m.SetSuspend(func(f func()) error {
-		input.hold()
-		defer input.release()
-		f()
-		return nil
-	})
+	m.SetSuspend(wireSuspend(p, input))
 	_, runErr := p.Run()
 	cancel()
 	if runErr != nil {
@@ -147,13 +142,49 @@ func runManage(cmd *cobra.Command, args []string) error {
 	return m.Err()
 }
 
-// ttySwapReader is the tea program's input source. While an external editor
-// owns the terminal, hold parks the program's input read loop here (returning
-// 0, nil until released) so the editor's keystrokes are not stolen by the TUI.
+// wireSuspend returns the hook the commit message dialog uses to hand the
+// terminal to $EDITOR. ReleaseTerminal cancels the input reader — the
+// cancellable reader's Cancel interrupts the read(2) already in flight — and
+// restores the terminal so the editor owns it; RestoreTerminal re-enters raw
+// mode, restarts the reader, and repaints. This is the same release/restore
+// pair tea.Exec runs around an external program. hold/release park any
+// straggler read on platforms where cancellation is unavailable; on their own
+// they cannot stop a read already blocked (the original bug: the loop kept
+// racing the editor for stdin until nvim's O_NONBLOCK tty made the racing
+// read return EAGAIN and bubbletea killed the program).
+//
+// Runs on a command goroutine while the event loop keeps processing (action
+// streams, spinner ticks); the renderer is internally locked and release /
+// restore are the same primitives tea.Exec drives around an external program.
+func wireSuspend(p *tea.Program, input *ttySwapReader) func(func()) error {
+	return func(f func()) (runErr error) {
+		if err := p.ReleaseTerminal(); err != nil {
+			return err
+		}
+		input.hold()
+		// Restore even if f panics: a leaked release would leave the program
+		// with no input reader and a terminal it never reclaims. The panic
+		// itself keeps propagating.
+		defer func() {
+			input.release()
+			if err := p.RestoreTerminal(); err != nil && runErr == nil {
+				runErr = err
+			}
+		}()
+		f()
+		return nil
+	}
+}
+
 // ttySwapReader is the tea program's input source. It must satisfy bubbletea's
 // term.File (io.ReadWriteCloser + Fd) so the terminal is put in raw mode;
 // a bare io.Reader wrapper silently skips raw mode and the terminal line
 // discipline takes over (echoed keys, no individual keypresses).
+//
+// Name matters too: with it the reader satisfies cancelreader.File, so
+// bubbletea's input reader uses the cancellable epoll/kqueue path and
+// Cancel (via ReleaseTerminal) can interrupt a blocked read. Without it the
+// fallback reader cannot cancel a read in flight.
 type ttySwapReader struct {
 	mu     sync.Mutex
 	f      *os.File
@@ -175,6 +206,7 @@ func (s *ttySwapReader) Read(p []byte) (int, error) {
 
 func (s *ttySwapReader) Write(b []byte) (int, error) { return s.f.Write(b) }
 func (s *ttySwapReader) Fd() uintptr                 { return s.f.Fd() }
+func (s *ttySwapReader) Name() string                { return s.f.Name() }
 
 // Close is a no-op: stdin must outlive the program.
 func (s *ttySwapReader) Close() error { return nil }

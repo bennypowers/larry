@@ -1015,8 +1015,8 @@ func (m *UpstreamModel) cancelCommitMsg() {
 }
 
 // editCommitMsg hands the terminal to $EDITOR with the current draft and
-// returns the edited content. Suspend parks the TUI's input reader while the
-// editor owns the tty.
+// returns the edited content. Suspend releases the TUI's input reader and
+// the terminal for the editor's duration, then restores both.
 func (m *UpstreamModel) editCommitMsg() tea.Cmd {
 	return func() tea.Msg {
 		path := filepath.Join(os.TempDir(), fmt.Sprintf("larry-commit-msg-%d", os.Getpid()))
@@ -2261,7 +2261,7 @@ func (m *UpstreamModel) resultsView() string {
 	b.WriteString("\n")
 	if m.refreshErr != nil {
 		b.WriteString(m.theme.ErrorStyle().Render(
-			"refresh failed: "+m.refreshErr.Error()+" — showing cached results"))
+			"refresh failed: " + m.refreshErr.Error() + " — showing cached results"))
 		b.WriteString("\n")
 	}
 
