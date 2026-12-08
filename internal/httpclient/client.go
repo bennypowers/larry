@@ -86,10 +86,13 @@ func (c *Client) Get(url string) (*http.Response, error) {
 //
 // req is a prototype: it is cloned per attempt, so headers, context and
 // method all survive, and the request body — if any — is buffered in memory
-// (bounded by maxReplayBodyBytes) so DoWithRetry can replay it. Response
-// bodies stream normally. Do not use Do for distfile downloads or any
-// streaming request body: those must stream end-to-end and must not pass
-// through this path.
+// so DoWithRetry can replay it. Response bodies stream normally. The
+// prototype itself is consumed (its body is drained and closed), so never
+// reuse a request across two Do calls. Request bodies are capped at
+// maxReplayBodyBytes (8 MiB): larger bodies are an error even on Do, which
+// never retries. Do not use Do for distfile downloads or any streaming
+// request body: those must stream end-to-end and must not pass through this
+// path.
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	return c.doWithRateLimit(req)
 }
@@ -112,24 +115,20 @@ func (c *Client) DoWithRetry(req *http.Request) (*http.Response, error) {
 
 // requestHost returns the rate-limit key for req: the bare, lowercased
 // hostname (no userinfo, no port), so host:443 and host share one bucket.
+// extractHost already normalizes case, userinfo and port.
 func requestHost(req *http.Request) string {
 	host := extractHost(req.URL.String())
 	if host == "" {
 		host = req.Host
-	}
-	if host == "" {
-		return ""
-	}
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		return strings.ToLower(h)
 	}
 	return strings.ToLower(host)
 }
 
 // prepareAttempt reads the prototype's body once (bounded) and returns a
 // builder that produces a fresh request per attempt with the shared
-// User-Agent set. Request bodies larger than maxReplayBodyBytes are an
-// error: streaming request bodies are not supported on this path.
+// User-Agent as a fallback (a caller-set User-Agent wins). Request bodies
+// larger than maxReplayBodyBytes are an error: streaming request bodies are
+// not supported on this path.
 func prepareAttempt(req *http.Request) (func() *http.Request, error) {
 	var body []byte
 	if req.Body != nil && req.Body != http.NoBody {
@@ -146,10 +145,16 @@ func prepareAttempt(req *http.Request) (func() *http.Request, error) {
 	return func() *http.Request {
 		clone := req.Clone(req.Context())
 		if body != nil {
+			// body is non-nil whenever the prototype had a body: even a
+			// zero-byte body replaces clone.Body (which still references the
+			// drained, closed prototype reader).
 			clone.Body = io.NopCloser(bytes.NewReader(body))
 			clone.ContentLength = int64(len(body))
 		}
-		clone.Header.Set("User-Agent", UserAgent())
+		// Caller-supplied User-Agent wins; the shared one is the fallback.
+		if clone.Header.Get("User-Agent") == "" {
+			clone.Header.Set("User-Agent", UserAgent())
+		}
 		return clone
 	}, nil
 }

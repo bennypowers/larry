@@ -64,7 +64,7 @@ func TestStripPkgNamePrefix(t *testing.T) {
 		{"nirius-0.9.0", "nirius", "0.9.0"},
 		{"nirius_1.0", "nirius", "1.0"},
 		{"nirius-v0.10.0", "nirius", "v0.10.0"}, // stripPkgNamePrefix doesn't strip v; Normalize will handle it
-		{"v0.10.0", "nirius", "v0.10.0"}, // no match — return as-is
+		{"v0.10.0", "nirius", "v0.10.0"},        // no match — return as-is
 	}
 	for _, tt := range tests {
 		got := stripPkgNamePrefix(tt.tag, tt.pkgName)
@@ -84,15 +84,13 @@ func TestStripPkgNamePrefix(t *testing.T) {
 // header never arrived.
 func TestQueryUserRepositories_SendsJSONContentType(t *testing.T) {
 	var (
-		gotCT      string
-		gotAuth    string
-		gotBody    string
-		serverSaw  int
+		gotCT     string
+		gotBody   string
+		serverSaw int
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serverSaw++
 		gotCT = r.Header.Get("Content-Type")
-		gotAuth = r.Header.Get("Authorization")
 		b, _ := io.ReadAll(r.Body)
 		gotBody = string(b)
 		w.Header().Set("Content-Type", "application/json")
@@ -120,5 +118,4 @@ func TestQueryUserRepositories_SendsJSONContentType(t *testing.T) {
 	if !strings.Contains(gotBody, "GetUserRepos") {
 		t.Errorf("body %q does not contain the GraphQL query", gotBody)
 	}
-	_ = gotAuth
 }

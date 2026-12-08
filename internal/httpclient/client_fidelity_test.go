@@ -18,11 +18,11 @@ import (
 // inside doWithRateLimit and dropped all caller headers.
 func TestDo_PreservesHeaders(t *testing.T) {
 	var (
-		gotCT    string
-		gotAuth  string
-		gotXReq  string
-		gotBody  string
-		calls    int
+		gotCT   string
+		gotAuth string
+		gotXReq string
+		gotBody string
+		calls   int
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -169,6 +169,9 @@ func TestRateLimitBucket_HostPortShareBucket(t *testing.T) {
 
 // ---- T3: User-Agent from build-injected version ----
 
+// TestUserAgent_UsesBuildVersion mutates the global version.BuildVersion.
+// Do not add t.Parallel to this test (or to any test touching
+// version.BuildVersion) without synchronizing the mutation.
 func TestUserAgent_UsesBuildVersion(t *testing.T) {
 	var gotUA string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -191,5 +194,33 @@ func TestUserAgent_UsesBuildVersion(t *testing.T) {
 	want := "larry/9.9.9-testsha"
 	if gotUA != want {
 		t.Errorf("User-Agent = %q, want %q", gotUA, want)
+	}
+}
+
+// TestDo_CallerUserAgentWins asserts a caller-set User-Agent is not
+// clobbered by the shared larry UA fallback.
+func TestDo_CallerUserAgentWins(t *testing.T) {
+	var gotUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	c := NewClient()
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("User-Agent", "my-tool/2.0")
+
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if gotUA != "my-tool/2.0" {
+		t.Errorf("User-Agent = %q, want caller value %q", gotUA, "my-tool/2.0")
 	}
 }

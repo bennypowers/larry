@@ -2,7 +2,7 @@
 
 MODULE    := bennypowers.dev/larry
 BINARY    := larry
-VERSION   ?= 0.0.0-dev
+VERSION   ?= dev
 LDFLAGS   := -ldflags "-s -w -X bennypowers.dev/larry/internal/version.BuildVersion=$(VERSION)"
 
 # Go commands
