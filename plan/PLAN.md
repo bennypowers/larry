@@ -78,9 +78,11 @@ deletions land.
       prepare/verify/commit failure); `PrepareDir` failures route through
       the logger/events instead of raw stderr; dead helpers deleted;
       AGENTS.md manifest bullet reconciled with the single-ebuild merge path
-- [ ] `46-PLAN-PROVIDERS-CORRECTNESS.md` — `internal/providers` +
-      `internal/version`: SourceHut endpoint verdict, tag-prefix stripping
-      moved to per-package config
+- [x] `46-PLAN-PROVIDERS-CORRECTNESS.md` — `internal/providers` +
+      `internal/version`: SourceHut endpoint verdict (api.sr.ht has no DNS;
+      GraphQL path deleted, HTML refs-page fallback only), tag-prefix
+      stripping consolidated into `version.StripTagPrefix` + per-package
+      `strip_prefixes` config
 - [ ] `47-PLAN-OUTPUT-PLUMBING.md` — `internal/test`, `internal/git`,
       `cmd/larry`: no bare `fmt.Print*`; writers via config structs
 - [ ] `48-PLAN-REPO-HYGIENE.md` — junk fixtures in `internal/bump`,

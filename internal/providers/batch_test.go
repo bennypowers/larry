@@ -214,36 +214,57 @@ func TestGitHubBatchResolve_ContextCanceled(t *testing.T) {
 	}
 }
 
-// ---- SourceHut BatchResolve ----
+// ---- SourceHut BatchResolve (HTML refs pages — plan 46) ----
 
-// staticTransport answers every request with the same GraphQL payload.
-type staticTransport struct {
+// refsTransport serves per-path HTML bodies and records every request.
+// Unmapped paths answer 404, modelling git.sr.ht's "no such repo".
+type refsTransport struct {
 	mu       sync.Mutex
-	requests []string
-	body     string
-	status   int
+	pages    map[string]string
+	requests []*http.Request
 }
 
-func (s *staticTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	body, _ := io.ReadAll(req.Body)
-	s.requests = append(s.requests, string(body))
-	status := s.status
-	if status == 0 {
-		status = http.StatusOK
+func (t *refsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// Copy the request: the http stack may reuse and mutate it.
+	cp := *req
+	t.requests = append(t.requests, &cp)
+	body, ok := t.pages[req.URL.Path]
+	if !ok {
+		return &http.Response{
+			StatusCode: http.StatusNotFound,
+			Body:       io.NopCloser(strings.NewReader("not found")),
+			Header:     make(http.Header),
+		}, nil
 	}
 	return &http.Response{
-		StatusCode: status,
-		Body:       io.NopCloser(strings.NewReader(s.body)),
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(body)),
 		Header:     make(http.Header),
 	}, nil
 }
 
-func (s *staticTransport) count() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.requests)
+func (t *refsTransport) count() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.requests)
+}
+
+func (t *refsTransport) req(i int) *http.Request {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.requests[i]
+}
+
+// sourceHutRefsPage renders a git.sr.ht refs page listing the given tags,
+// deliberately in the given (possibly unsorted) order.
+func sourceHutRefsPage(project string, tags ...string) string {
+	var sb strings.Builder
+	for _, tag := range tags {
+		fmt.Fprintf(&sb, `<a href="/~alice/%s/refs/%s">%s</a>`+"\n", project, tag, tag)
+	}
+	return sb.String()
 }
 
 func sourceHutBatchRequests(specs ...string) []provider.BatchRequest {
@@ -256,62 +277,13 @@ func sourceHutBatchRequests(specs ...string) []provider.BatchRequest {
 	return reqs
 }
 
-func sourceHutPayload(t *testing.T, user string, repos map[string][]string) string {
-	t.Helper()
-	type target struct {
-		Oid string `json:"oid"`
-	}
-	type node struct {
-		Name   string `json:"name"`
-		Target target `json:"target"`
-	}
-	type edge struct {
-		Node node `json:"node"`
-	}
-	type refs struct {
-		Edges []edge `json:"edges"`
-	}
-	type repoNode struct {
-		Name string `json:"name"`
-		Refs refs   `json:"refs"`
-	}
-	type repoEdge struct {
-		Node repoNode `json:"node"`
-	}
-	type repositories struct {
-		Edges []repoEdge `json:"edges"`
-	}
-	type userNode struct {
-		Repositories repositories `json:"repositories"`
-	}
-	payload := struct {
-		Data struct {
-			User userNode `json:"user"`
-		} `json:"data"`
-	}{}
-	for name, tags := range repos {
-		var rn repoNode
-		rn.Name = name
-		for _, tag := range tags {
-			rn.Refs.Edges = append(rn.Refs.Edges, edge{Node: node{Name: "refs/tags/" + tag}})
-		}
-		payload.Data.User.Repositories.Edges = append(payload.Data.User.Repositories.Edges, repoEdge{Node: rn})
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if user == "" {
-		t.Fatal("user is required")
-	}
-	return string(body)
-}
-
-func TestSourceHutBatchResolve_OneRequestPerUser(t *testing.T) {
-	transport := &staticTransport{body: sourceHutPayload(t, "alice", map[string][]string{
-		"alpha": {"alpha-1.0.0", "alpha-1.2.0"},
-		"beta":  {"beta-2.0.0"},
-	})}
+// TestSourceHutBatchResolve_OneRequestPerRepo pins the plan-46 fallback-only
+// behaviour: one refs-page GET per repository, no GraphQL.
+func TestSourceHutBatchResolve_OneRequestPerRepo(t *testing.T) {
+	transport := &refsTransport{pages: map[string]string{
+		"/~alice/alpha/refs": sourceHutRefsPage("alpha", "alpha-1.0.0", "alpha-1.2.0"),
+		"/~alice/beta/refs":  sourceHutRefsPage("beta", "beta-2.0.0"),
+	}}
 	p := &SourceHutProvider{Client: httpclient.NewClientWithTransport(transport)}
 
 	reqs := sourceHutBatchRequests("~alice/alpha", "~alice/beta")
@@ -319,8 +291,8 @@ func TestSourceHutBatchResolve_OneRequestPerUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BatchResolve: %v", err)
 	}
-	if got := transport.count(); got != 1 {
-		t.Fatalf("HTTP requests = %d, want 1", got)
+	if got := transport.count(); got != 2 {
+		t.Fatalf("HTTP requests = %d, want 2 (one refs page per repo)", got)
 	}
 	if got := out[provider.BatchKey(reqs[0].ID)]; got == nil || got.Version != "1.2.0" {
 		t.Errorf("alpha resolution = %+v, want 1.2.0", got)
@@ -330,10 +302,35 @@ func TestSourceHutBatchResolve_OneRequestPerUser(t *testing.T) {
 	}
 }
 
+// TestSourceHutBatchResolve_PinsRefsEndpoint pins URL, method, and host of the
+// refs-page request (plan 46 T1). The old GraphQL POST to api.sr.ht is dead.
+func TestSourceHutBatchResolve_PinsRefsEndpoint(t *testing.T) {
+	transport := &refsTransport{pages: map[string]string{
+		"/~alice/alpha/refs": sourceHutRefsPage("alpha", "alpha-1.0.0"),
+	}}
+	p := &SourceHutProvider{Client: httpclient.NewClientWithTransport(transport)}
+
+	reqs := sourceHutBatchRequests("~alice/alpha")
+	if _, err := p.BatchResolve(context.Background(), reqs, false); err != nil {
+		t.Fatalf("BatchResolve: %v", err)
+	}
+	r := transport.req(0)
+	if r.Method != "GET" {
+		t.Errorf("method = %q, want GET", r.Method)
+	}
+	if r.URL.Path != "/~alice/alpha/refs" {
+		t.Errorf("path = %q, want /~alice/alpha/refs", r.URL.Path)
+	}
+	if r.Host != "git.sr.ht" {
+		t.Errorf("host = %q, want git.sr.ht", r.Host)
+	}
+}
+
 func TestSourceHutBatchResolve_PicksHighestTag(t *testing.T) {
-	transport := &staticTransport{body: sourceHutPayload(t, "alice", map[string][]string{
-		"alpha": {"alpha-1.10.0", "alpha-1.9.0"},
-	})}
+	// Page order is creation date; version order can disagree (1.10 > 1.9).
+	transport := &refsTransport{pages: map[string]string{
+		"/~alice/alpha/refs": sourceHutRefsPage("alpha", "alpha-1.9.0", "alpha-1.10.0"),
+	}}
 	p := &SourceHutProvider{Client: httpclient.NewClientWithTransport(transport)}
 
 	reqs := sourceHutBatchRequests("~alice/alpha")
@@ -347,9 +344,9 @@ func TestSourceHutBatchResolve_PicksHighestTag(t *testing.T) {
 }
 
 func TestSourceHutBatchResolve_FiltersPrereleases(t *testing.T) {
-	transport := &staticTransport{body: sourceHutPayload(t, "alice", map[string][]string{
-		"alpha": {"alpha-2.0.0", "alpha-2.1.0-rc.1"},
-	})}
+	transport := &refsTransport{pages: map[string]string{
+		"/~alice/alpha/refs": sourceHutRefsPage("alpha", "alpha-2.0.0", "alpha-2.1.0-rc.1"),
+	}}
 	p := &SourceHutProvider{Client: httpclient.NewClientWithTransport(transport)}
 
 	reqs := sourceHutBatchRequests("~alice/alpha")
@@ -363,9 +360,9 @@ func TestSourceHutBatchResolve_FiltersPrereleases(t *testing.T) {
 }
 
 func TestSourceHutFetchLatestVersion_StripsProjectPrefix(t *testing.T) {
-	transport := &staticTransport{body: sourceHutPayload(t, "alice", map[string][]string{
-		"alpha": {"alpha-1.9.0", "alpha-1.10.0"},
-	})}
+	transport := &refsTransport{pages: map[string]string{
+		"/~alice/alpha/refs": sourceHutRefsPage("alpha", "alpha-1.9.0", "alpha-1.10.0"),
+	}}
 	p := &SourceHutProvider{Client: httpclient.NewClientWithTransport(transport)}
 
 	got, err := p.FetchLatestVersion(remoteid.RemoteId{
@@ -380,20 +377,20 @@ func TestSourceHutFetchLatestVersion_StripsProjectPrefix(t *testing.T) {
 		t.Errorf("version = %v, want 1.10.0", got)
 	}
 	if transport.count() != 1 {
-		t.Errorf("HTTP requests = %d, want 1 (GraphQL path)", transport.count())
+		t.Errorf("HTTP requests = %d, want 1 (refs page only)", transport.count())
 	}
 }
 
 func TestSourceHutBatchResolve_MissingProjectFallsBack(t *testing.T) {
-	transport := &staticTransport{body: sourceHutPayload(t, "alice", map[string][]string{
-		"alpha": {"alpha-1.0.0"},
-	})}
+	transport := &refsTransport{pages: map[string]string{
+		"/~alice/alpha/refs": sourceHutRefsPage("alpha", "alpha-1.0.0"),
+	}}
 	p := &SourceHutProvider{Client: httpclient.NewClientWithTransport(transport)}
 
 	reqs := sourceHutBatchRequests("~alice/alpha", "~alice/missing")
-	out, err := p.BatchResolve(context.Background(), reqs, false)
-	if err != nil {
-		t.Fatalf("BatchResolve: %v", err)
+	out, _ := p.BatchResolve(context.Background(), reqs, false)
+	if got := out[provider.BatchKey(reqs[0].ID)]; got == nil || got.Version != "1.0.0" {
+		t.Errorf("alpha resolution = %+v, want 1.0.0", got)
 	}
 	if _, ok := out[provider.BatchKey(reqs[1].ID)]; ok {
 		t.Error("missing project must not produce a resolution")
@@ -401,11 +398,11 @@ func TestSourceHutBatchResolve_MissingProjectFallsBack(t *testing.T) {
 }
 
 func TestSourceHutBatchResolve_ErrorIsReturned(t *testing.T) {
-	transport := &staticTransport{status: http.StatusInternalServerError, body: "boom"}
+	transport := &refsTransport{pages: map[string]string{}} // everything 404s
 	p := &SourceHutProvider{Client: httpclient.NewClientWithTransport(transport)}
 
 	_, err := p.BatchResolve(context.Background(), sourceHutBatchRequests("~alice/alpha"), false)
 	if err == nil {
-		t.Fatal("want error for 500 response")
+		t.Fatal("want error for failed refs page")
 	}
 }

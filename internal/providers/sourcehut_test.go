@@ -1,13 +1,7 @@
 package providers
 
 import (
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
-
-	"bennypowers.dev/larry/internal/httpclient"
 )
 
 // ---------------------------------------------------------------------------
@@ -71,51 +65,5 @@ func TestStripPkgNamePrefix(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("stripPkgNamePrefix(%q, %q) = %q, want %q", tt.tag, tt.pkgName, got, tt.want)
 		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// GraphQL POST fidelity — plan 42
-// ---------------------------------------------------------------------------
-
-// TestQueryUserRepositories_SendsJSONContentType asserts the GraphQL POST
-// reaches the wire with Content-Type: application/json and a non-empty body.
-// Before plan 42, httpclient.DoWithRetry dropped every caller header, so the
-// header never arrived.
-func TestQueryUserRepositories_SendsJSONContentType(t *testing.T) {
-	var (
-		gotCT     string
-		gotBody   string
-		serverSaw int
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serverSaw++
-		gotCT = r.Header.Get("Content-Type")
-		b, _ := io.ReadAll(r.Body)
-		gotBody = string(b)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"data":{"user":{"repositories":{"edges":[]}}}}`)
-	}))
-	defer srv.Close()
-
-	origURL := sourceHutAPIURL
-	sourceHutAPIURL = srv.URL
-	t.Cleanup(func() { sourceHutAPIURL = origURL })
-
-	p := &SourceHutProvider{Client: httpclient.NewClient()}
-	if _, err := p.queryUserRepositories("tsdh"); err != nil {
-		t.Fatalf("queryUserRepositories: %v", err)
-	}
-	if serverSaw != 1 {
-		t.Fatalf("server saw %d requests, want 1", serverSaw)
-	}
-	if gotCT != "application/json" {
-		t.Errorf("Content-Type = %q, want %q", gotCT, "application/json")
-	}
-	if gotBody == "" {
-		t.Error("POST body was empty; GraphQL query never sent")
-	}
-	if !strings.Contains(gotBody, "GetUserRepos") {
-		t.Errorf("body %q does not contain the GraphQL query", gotBody)
 	}
 }

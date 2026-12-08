@@ -153,9 +153,6 @@ func TestVersion_Normalize(t *testing.T) {
 	}{
 		{"v1.2.3", "1.2.3"},
 		{"V1.2.3", "1.2.3"},
-		{"bun-1.2.3", "1.2.3"},
-		{"rocm-1.2.3", "1.2.3"},
-		{"release-1.2.3", "1.2.3"},
 		{"  1.2.3  ", "1.2.3"},
 
 		// Should leave unchanged
@@ -203,16 +200,18 @@ func TestNormalize_PeeledTag(t *testing.T) {
 	}
 }
 
-// ---- TestNormalize_KnownPrefixes: only bun-/rocm-/release- (D7) ----
+// ---- TestNormalize_KnownPrefixes: package-specific prefixes are GONE (plan 46).
+// bun-/rocm-/release- live in .larry/config.yaml strip_prefixes per package;
+// Normalize only keeps the generic part (v prefix, ^{} peel). ----
 
 func TestNormalize_KnownPrefixes(t *testing.T) {
 	tests := []struct {
 		input string
 		want  string
 	}{
-		{"bun-1.2", "1.2"},
-		{"rocm-6.1", "6.1"},
-		{"release-3.0", "3.0"},
+		{"bun-1.2", "bun-1.2"},
+		{"rocm-6.1", "rocm-6.1"},
+		{"release-3.0", "release-3.0"},
 		{"rel-3.0", "rel-3.0"}, // deleted from prefix list
 	}
 
@@ -220,6 +219,56 @@ func TestNormalize_KnownPrefixes(t *testing.T) {
 		t.Run(tt.input, func(t *testing.T) {
 			if got := Normalize(tt.input); got != tt.want {
 				t.Errorf("Normalize(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+// ---- TestStripTagPrefix: generic part + ordered extra prefixes (plan 46) ----
+
+func TestStripTagPrefix(t *testing.T) {
+	tests := []struct {
+		name  string
+		tag   string
+		extra []string
+		want  string
+	}{
+		// Generic: v/V/v. only when followed by a digit, ^{} peeled.
+		{"v-prefix", "v1.2.3", nil, "1.2.3"},
+		{"V-prefix", "V1.2.3", nil, "1.2.3"},
+		{"v-dot", "v.1.2", nil, "1.2"},
+		{"V-dot", "V.2.1", nil, "2.1"},
+		{"peeled-braces", "v1.0^{}", nil, "1.0"},
+		{"peeled-annotated", "1.0^{abc}", nil, "1.0"},
+		{"trim-space", "  1.2.3  ", nil, "1.2.3"},
+		{"unchanged", "1.2.3", nil, "1.2.3"},
+		{"v-not-digit", "vulkan-1.0", nil, "vulkan-1.0"},
+		{"word-prefix", "version2", nil, "version2"},
+		{"empty", "", nil, ""},
+
+		// Extra prefixes (the old hardcoded defaults, now config-supplied).
+		{"bun", "bun-1.2.3", []string{"bun-"}, "1.2.3"},
+		{"bun-v", "bun-v1.2.3", []string{"bun-"}, "1.2.3"},
+		{"rocm", "rocm-6.1", []string{"rocm-"}, "6.1"},
+		{"release", "release-3.0", []string{"release-"}, "3.0"},
+		{"pios", "pios/1%20260519-1", []string{"pios/"}, "1%20260519-1"},
+
+		// No double-strip: one prefix per call, first match only.
+		{"no-double-strip", "bun-bun-1.0", []string{"bun-"}, "bun-1.0"},
+
+		// Order-sensitive: the list order decides which prefix wins.
+		{"order-a", "foo-bar-1.0", []string{"foo-", "foo-bar-"}, "bar-1.0"},
+		{"order-b", "foo-bar-1.0", []string{"foo-bar-", "foo-"}, "1.0"},
+
+		// Extra prefixes not in the list are kept.
+		{"extra-miss", "bun-1.0", []string{"rocm-"}, "bun-1.0"},
+		// Without extras, package prefixes survive (Normalize no longer strips them).
+		{"no-extras-keeps", "bun-1.2.3", nil, "bun-1.2.3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := StripTagPrefix(tt.tag, tt.extra); got != tt.want {
+				t.Errorf("StripTagPrefix(%q, %v) = %q, want %q", tt.tag, tt.extra, got, tt.want)
 			}
 		})
 	}

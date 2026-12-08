@@ -472,27 +472,6 @@ func TestGitHub_PrereleaseErrorMessage(t *testing.T) {
 	}
 }
 
-// ---- stripTagPrefix regression (already tested elsewhere, keep minimal) ----
-
-func TestStripTagPrefix_PeeledTag(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"v1.0^{}", "1.0"},
-		{"1.0^{abc}", "1.0"},
-		{"v1.0", "1.0"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			got := stripTagPrefix(tt.input)
-			if got != tt.want {
-				t.Errorf("stripTagPrefix(%q) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
 // ---- FetchLatestVersion wrapper tests ----
 
 func TestFetchLatestVersion_FromVersion(t *testing.T) {
@@ -1160,6 +1139,8 @@ func TestGitHub_TagMatchVersionTemplate_SixDigitDate(t *testing.T) {
 		ResolveOptions: &larryconfig.ResolveOptions{
 			TagMatchRe:      regexp.MustCompile(`^pios/1%20(?P<DATE>\d{6})-.+$`),
 			VersionTemplate: "20${DATE}",
+			// Plan 46: the pios/ prefix is per-package config, not hardcoded.
+			StripPrefixes: []string{"pios/"},
 		},
 	}
 	res, err := p.FetchResolution(remoteid.RemoteId{Owner: "o", Repo: "r"}, false)

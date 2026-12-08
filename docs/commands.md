@@ -187,9 +187,9 @@ larry upstream /var/db/repos/my-overlay
 
 Packages are resolved concurrently, up to `--jobs` workers (0 auto-detects from
 the CPU count). GitHub repositories are additionally resolved in one GraphQL
-query per chunk of 40, and SourceHut repositories in one GraphQL request per
-user, so a large overlay costs far fewer API calls. Providers without a batch
-endpoint (PyPI, npm, GitLab, Codeberg) use the worker pool alone.
+query per chunk of 40, so a large overlay costs far fewer API calls. Providers
+without a batch endpoint (PyPI, npm, GitLab, Codeberg, SourceHut) use the
+worker pool alone.
 
 Results keep discovery order regardless of worker count, and a failed batch
 falls back to the per-repository path.
@@ -505,11 +505,10 @@ These flags apply to all subcommands:
 | `--remote` | origin | Git remote name |
 | `--config` | | Config file path |
 
-`larry upstream` and `larry manage` resolve packages concurrently. GitHub and
-SourceHut packages are also batch-resolved in as few API calls as possible
-(one GraphQL query per chunk of GitHub repositories, one per SourceHut user);
-providers without a batch API (PyPI, npm, GitLab, Codeberg) rely on the worker
-pool.
+`larry upstream` and `larry manage` resolve packages concurrently. GitHub
+packages are also batch-resolved in as few API calls as possible (one GraphQL
+query per chunk of repositories); providers without a batch API (PyPI, npm,
+GitLab, Codeberg, SourceHut) rely on the worker pool.
 
 ## Configuration
 

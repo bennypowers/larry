@@ -3,6 +3,7 @@ package providers
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -535,38 +536,11 @@ func TestSourceHutProvider_FetchLatest_MissingFields(t *testing.T) {
 
 func TestSourceHutProvider_FetchLatest(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// GraphQL endpoint
-		if r.URL.Path == "/gitea" && r.Method == "POST" {
-			resp := map[string]interface{}{
-				"data": map[string]interface{}{
-					"user": map[string]interface{}{
-						"repositories": map[string]interface{}{
-							"edges": []map[string]interface{}{
-								{
-									"node": map[string]interface{}{
-										"name": "testproject",
-										"refs": map[string]interface{}{
-											"edges": []map[string]interface{}{
-												{
-													"node": map[string]interface{}{
-														"name": "refs/tags/v2.0.0",
-														"target": map[string]string{
-															"oid": "abc123",
-														},
-													},
-												},
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-			}
-			w.Header().Set("Content-Type", "application/json")
+		// Refs page (plan 46: HTML fallback only — no GraphQL endpoint exists).
+		if r.URL.Path == "/~testuser/testproject/refs" && r.Method == "GET" {
+			w.Header().Set("Content-Type", "text/html")
 			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(resp) // httptest writer; write cannot fail on in-memory buffer
+			_, _ = io.WriteString(w, `<a href="/~testuser/testproject/refs/v2.0.0">v2.0.0</a>`+"\n")
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -685,13 +659,13 @@ func (t *codebergReplacingTransport) RoundTrip(req *http.Request) (*http.Respons
 	return http.DefaultTransport.RoundTrip(req)
 }
 
-// sourceHutReplacingTransport routes api.sr.ht requests to the test server.
+// sourceHutReplacingTransport routes git.sr.ht requests to the test server.
 type sourceHutReplacingTransport struct {
 	srv *httptest.Server
 }
 
 func (t *sourceHutReplacingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Host == "api.sr.ht" {
+	if req.Host == "git.sr.ht" {
 		req.URL.Host = t.srv.Listener.Addr().String()
 		req.URL.Scheme = "http"
 	}

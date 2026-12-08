@@ -99,25 +99,46 @@ var (
 	pep440SuffixRe = regexp.MustCompile(`([0-9])(?:[-.])?(alpha|beta|pre|rc|dev|[abc])\.?([0-9]+)$`)
 )
 
-// Normalize strips known prefix noise from a version string.
-// Steps: TrimSpace → strip ^{.*} anywhere → strip bun-/rocm-/release- → strip v/V prefix → TrimSpace.
-// Input: "v1.2.3", "bun-1.2.3", "rocm-1.2.3", "release-1.2.3", "v1.0^{}"
-// Output: "1.2.3"
+// Normalize strips generic prefix noise from a version string.
+// Steps: TrimSpace → strip ^{.*} anywhere → strip v/V prefix → TrimSpace.
+// Input: "v1.2.3", "v1.0^{}"
+// Output: "1.2.3", "1.0"
+//
+// Package-specific prefixes are NOT part of Normalize — they are per-package
+// data and belong in .larry/config.yaml `upstream.strip_prefixes`, applied
+// via StripTagPrefix (plan 46).
 func Normalize(s string) string {
 	s = strings.TrimSpace(s)
 	// Strip ^{...} wrapper — ANYWHERE in the string
 	s = peeledRe.ReplaceAllString(s, "")
-	// Strip known prefixes (rel- is NOT stripped — D7)
-	prefixes := []string{"bun-", "rocm-", "release-"}
-	for _, p := range prefixes {
-		if strings.HasPrefix(s, p) {
-			s = strings.TrimPrefix(s, p)
+	// Strip leading v or V only when followed by a digit
+	s = vPrefixRe.ReplaceAllString(s, "$1")
+	return strings.TrimSpace(s)
+}
+
+// StripTagPrefix cleans a raw upstream tag name for version parsing. It owns
+// the generic part — ^{...} peeling (annotated-tag digests) and v/V/v.
+// stripping when followed by a digit — plus an ordered, caller-supplied
+// prefix list (typically ResolveOptions.StripPrefixes from
+// .larry/config.yaml). The first matching prefix in list order is stripped,
+// exactly once; the list order therefore decides overlapping prefixes.
+//
+// Input:  "pkg-v1.2.3", extra ["pkg-"]   → "1.2.3"
+// Input:  "v1.0^{}",    extra nil        → "1.0"
+func StripTagPrefix(tag string, extra []string) string {
+	tag = strings.TrimSpace(tag)
+	// Strip ^{...} wrapper — ANYWHERE in the string (annotated tags).
+	tag = peeledRe.ReplaceAllString(tag, "")
+	// Caller-supplied prefixes: first match in list order wins, stripped once.
+	for _, p := range extra {
+		if p != "" && strings.HasPrefix(tag, p) {
+			tag = strings.TrimPrefix(tag, p)
 			break
 		}
 	}
 	// Strip leading v or V only when followed by a digit
-	s = vPrefixRe.ReplaceAllString(s, "$1")
-	return strings.TrimSpace(s)
+	tag = vPrefixRe.ReplaceAllString(tag, "$1")
+	return strings.TrimSpace(tag)
 }
 
 // Parse parses a version string into a Version struct.

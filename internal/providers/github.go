@@ -198,18 +198,21 @@ func (p *GitHubProvider) isIgnored(raw, stripped string) bool {
 	return false
 }
 
-// stripCustomPrefixes applies standard prefix stripping followed by custom
-// strip_prefixes from .larry/config.yaml. Applied in order; first match wins.
-func (p *GitHubProvider) stripCustomPrefixes(tag string) string {
-	stripped := stripTagPrefix(tag)
-	if p.ResolveOptions != nil {
-		for _, pfx := range p.ResolveOptions.StripPrefixes {
-			if strings.HasPrefix(stripped, pfx) {
-				return strings.TrimPrefix(stripped, pfx)
-			}
-		}
+// stripPrefixes returns the package's .larry/config.yaml
+// upstream.strip_prefixes list (nil when the package has no overrides).
+func (p *GitHubProvider) stripPrefixes() []string {
+	if p.ResolveOptions == nil {
+		return nil
 	}
-	return stripped
+	return p.ResolveOptions.StripPrefixes
+}
+
+// stripTagPrefixes applies version.StripTagPrefix with the package's
+// .larry/config.yaml upstream.strip_prefixes list (plan 46). The generic
+// v/V/v. + ^{} handling is owned by version.StripTagPrefix; overlay-specific
+// prefixes live in config, never in this file.
+func (p *GitHubProvider) stripTagPrefixes(tag string) string {
+	return version.StripTagPrefix(tag, p.stripPrefixes())
 }
 
 // var _ provider.ResolverWithTags = (*GitHubProvider)(nil)
@@ -243,7 +246,7 @@ func (p *GitHubProvider) FetchResolution(rid remoteid.RemoteId, allowPrereleases
 		}
 
 		// Tier 2 — newest release from the release list (D2).
-		tagTag, _ := p.Client.LatestReleaseTag(rid.Owner, rid.Repo, allowPrereleases)
+		tagTag, _ := p.Client.LatestReleaseTag(rid.Owner, rid.Repo, allowPrereleases, p.stripPrefixes())
 		var tagV *version.Version
 		if tagTag != "" {
 			if v, err := p.tryParseVersion(tagTag); err == nil {
@@ -298,7 +301,8 @@ func (p *GitHubProvider) FetchResolution(rid remoteid.RemoteId, allowPrereleases
 // It is a thin wrapper over FetchResolution that returns an error when
 // the resolution came from the date-based path (ByDate=true).
 // If allowPrereleases is true, prereleases are included in the results.
-// Falls back to git ls-remote for non-standard tags (e.g., pios/1%20260519-1_...).
+// Non-standard tags are handled through the per-package tag_match /
+// version_template / strip_prefixes rules (.larry/config.yaml).
 func (p *GitHubProvider) FetchLatestVersion(rid remoteid.RemoteId, allowPrereleases bool) (*version.Version, error) {
 	res, err := p.FetchResolution(rid, allowPrereleases)
 	if err != nil {
@@ -369,62 +373,22 @@ func (p *GitHubProvider) tryParseVersion(tag string) (*version.Version, error) {
 	}
 
 	// 2. Standard Prefix Stripping & Ignore Filter
-	stripped := p.stripCustomPrefixes(candidateStr)
+	stripped := p.stripTagPrefixes(candidateStr)
 	if p.isIgnored(tag, stripped) {
 		return nil, fmt.Errorf("tag %q matches ignore pattern", tag)
 	}
 
-	if stripped == "" || !versionStartsWithDigit(stripped) {
-		return nil, fmt.Errorf("tag %q does not look like a version", candidateStr)
+	v, err := version.Parse(stripped)
+	if err != nil {
+		return nil, fmt.Errorf("tag %q does not look like a version: %w", candidateStr, err)
 	}
-	norm := version.Normalize(stripped)
-	return version.Parse(norm)
-}
-
-// versionStartsWithDigit checks if the string starts with a digit.
-func versionStartsWithDigit(s string) bool {
-	if len(s) == 0 {
-		return false
-	}
-	return s[0] >= '0' && s[0] <= '9'
+	return v, nil
 }
 
 // candidate holds a tag alongside its custom-prefix-stripped form.
 type candidate struct {
 	raw      string
 	stripped string
-}
-
-// stripTagPrefix strips common tag prefixes like v, v., release-, bun-, rocm-, pios/.
-// Also handles series-number formats like "1 20260519-1_bpo" -> "20260519-1_bpo"
-func stripTagPrefix(tag string) string {
-	// URL-decode %20 -> space and other common encodings
-	tag = strings.ReplaceAll(tag, "%20", " ")
-	// Strip leading prefixes
-	tag = strings.TrimPrefix(tag, "release-")
-	tag = strings.TrimPrefix(tag, "bun-")
-	tag = strings.TrimPrefix(tag, "rocm-")
-	tag = strings.TrimPrefix(tag, "pios/")
-	// Strip v or v. prefix
-	if len(tag) >= 2 && (tag[0] == 'v' || tag[0] == 'V') {
-		if tag[1] == '.' {
-			// v. prefix: strip both v and .
-			if len(tag) >= 3 && versionStartsWithDigit(tag[2:]) {
-				tag = tag[2:]
-			}
-		} else if versionStartsWithDigit(tag[1:]) {
-			// v prefix: strip just v
-			tag = tag[1:]
-		}
-	}
-	// Strip ^{...} annotation (from annotated tags) — via Normalize (D6)
-	tag = version.Normalize(tag)
-	// Handle series-number formats: "1 20260519-1_bpo" -> "20260519-1_bpo"
-	// Common in Raspberry Pi OS packages where first number is series
-	if i := strings.Index(tag, " "); i > 0 {
-		tag = tag[i+1:]
-	}
-	return strings.TrimSpace(tag)
 }
 
 // fetchLatestTagByRemote lists remote tags via go-git and returns the latest
@@ -458,18 +422,16 @@ func (p *GitHubProvider) fetchLatestTagByRemote(
 				continue
 			}
 		}
-		stripped := p.stripCustomPrefixes(tag)
+		stripped := p.stripTagPrefixes(tag)
 		if p.isIgnored(tag, stripped) {
 			continue
 		}
-		if stripped == "" || !versionStartsWithDigit(stripped) {
+		v, err := version.Parse(stripped)
+		if err != nil {
 			continue
 		}
-		if !allowPrereleases {
-			v, err := version.Parse(version.Normalize(stripped))
-			if err != nil || v.IsPrerelease() {
-				continue
-			}
+		if !allowPrereleases && v.IsPrerelease() {
+			continue
 		}
 		candidates = append(candidates, candidate{raw: tag, stripped: stripped})
 	}
@@ -489,8 +451,7 @@ func latestCandidate(candidates []candidate) (string, error) {
 	var latest *version.Version
 	var latestRaw string
 	for _, c := range candidates {
-		norm := version.Normalize(c.stripped)
-		v, err := version.Parse(norm)
+		v, err := version.Parse(c.stripped)
 		if err != nil {
 			continue
 		}
@@ -567,7 +528,7 @@ func (p *GitHubProvider) fetchLatestTagByDate(owner, repo string, exclude map[st
 			}
 		}
 
-		prefixStripped := p.stripCustomPrefixes(rawName)
+		prefixStripped := p.stripTagPrefixes(rawName)
 		if p.isIgnored(rawName, prefixStripped) {
 			continue
 		}

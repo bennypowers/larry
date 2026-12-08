@@ -235,7 +235,7 @@ func TestLatestReleaseTag_ExcludesPrereleases(t *testing.T) {
 	stub.Outputs["gh release list -R o/r --limit 100 --exclude-pre-releases --json tagName"] = []byte(`[{"tagName":"1.0.0"}]`)
 
 	c := NewClientWithRunner(stub)
-	tag, err := c.LatestReleaseTag("o", "r", false)
+	tag, err := c.LatestReleaseTag("o", "r", false, nil)
 	if err != nil {
 		t.Fatalf("LatestReleaseTag(): %v", err)
 	}
@@ -249,7 +249,7 @@ func TestLatestReleaseTag_AllowsPrereleases(t *testing.T) {
 	stub.Outputs["gh release list -R o/r --limit 100 --json tagName"] = []byte(`[{"tagName":"2.0.0-rc1"}]`)
 
 	c := NewClientWithRunner(stub)
-	tag, err := c.LatestReleaseTag("o", "r", true)
+	tag, err := c.LatestReleaseTag("o", "r", true, nil)
 	if err != nil {
 		t.Fatalf("LatestReleaseTag(): %v", err)
 	}
@@ -263,9 +263,37 @@ func TestLatestReleaseTag_EmptyOutput(t *testing.T) {
 	stub.Outputs["gh release list -R o/r --limit 100 --exclude-pre-releases --json tagName"] = []byte(`[]`)
 
 	c := NewClientWithRunner(stub)
-	_, err := c.LatestReleaseTag("o", "r", false)
+	_, err := c.LatestReleaseTag("o", "r", false, nil)
 	if err == nil {
 		t.Error("LatestReleaseTag() should return error for empty output")
+	}
+}
+
+// TestLatestReleaseTag_StripPrefixes: plan 46 — per-package strip_prefixes
+// decide which tags count as versions; the hardcoded bun-/rocm-/pios/ list
+// is gone from the client.
+func TestLatestReleaseTag_StripPrefixes(t *testing.T) {
+	stub := NewStubRunner()
+	stub.Outputs["gh release list -R o/r --limit 100 --exclude-pre-releases --json tagName"] =
+		[]byte(`[{"tagName":"bun-v1.5.0"},{"tagName":"1.4.0"}]`)
+
+	c := NewClientWithRunner(stub)
+	// With the bun- prefix configured, bun-v1.5.0 wins over 1.4.0.
+	tag, err := c.LatestReleaseTag("o", "r", false, []string{"bun-"})
+	if err != nil {
+		t.Fatalf("LatestReleaseTag(): %v", err)
+	}
+	if tag != "bun-v1.5.0" {
+		t.Errorf("tag = %q, want bun-v1.5.0", tag)
+	}
+
+	// Without it, bun-v1.5.0 is not version-like and 1.4.0 wins.
+	tag, err = c.LatestReleaseTag("o", "r", false, nil)
+	if err != nil {
+		t.Fatalf("LatestReleaseTag(): %v", err)
+	}
+	if tag != "1.4.0" {
+		t.Errorf("tag = %q, want 1.4.0", tag)
 	}
 }
 
@@ -630,7 +658,7 @@ func TestLatestReleaseTag_SortsByVersion(t *testing.T) {
 	stub.Outputs["gh release list -R cockpit-project/cockpit --limit 100 --exclude-pre-releases --json tagName"] = []byte(listJSON)
 
 	c := NewClientWithRunner(stub)
-	tag, err := c.LatestReleaseTag("cockpit-project", "cockpit", false)
+	tag, err := c.LatestReleaseTag("cockpit-project", "cockpit", false, nil)
 	if err != nil {
 		t.Fatalf("LatestReleaseTag(): %v", err)
 	}
@@ -651,7 +679,7 @@ func TestLatestReleaseTag_SortsByVersion_Prefixed(t *testing.T) {
 	stub.Outputs["gh release list -R o/r --limit 100 --json tagName"] = []byte(listJSON)
 
 	c := NewClientWithRunner(stub)
-	tag, err := c.LatestReleaseTag("o", "r", true)
+	tag, err := c.LatestReleaseTag("o", "r", true, nil)
 	if err != nil {
 		t.Fatalf("LatestReleaseTag(): %v", err)
 	}
@@ -665,7 +693,7 @@ func TestLatestReleaseTag_EmptyReleases(t *testing.T) {
 	stub.Outputs["gh release list -R o/r --limit 100 --exclude-pre-releases --json tagName"] = []byte(`[]`)
 
 	c := NewClientWithRunner(stub)
-	_, err := c.LatestReleaseTag("o", "r", false)
+	_, err := c.LatestReleaseTag("o", "r", false, nil)
 	if err == nil {
 		t.Fatal("LatestReleaseTag() should return error for empty releases")
 	}
@@ -681,7 +709,7 @@ func TestLatestReleaseTag_NoVersionLike(t *testing.T) {
 	stub.Outputs["gh release list -R o/r --limit 100 --exclude-pre-releases --json tagName"] = []byte(listJSON)
 
 	c := NewClientWithRunner(stub)
-	_, err := c.LatestReleaseTag("o", "r", false)
+	_, err := c.LatestReleaseTag("o", "r", false, nil)
 	if err == nil {
 		t.Fatal("LatestReleaseTag() should return error when no version-like tags exist")
 	}
@@ -699,7 +727,7 @@ func TestLatestReleaseTag_SortsByVersion_Mixed(t *testing.T) {
 	stub.Outputs["gh release list -R o/r --limit 100 --exclude-pre-releases --json tagName"] = []byte(listJSON)
 
 	c := NewClientWithRunner(stub)
-	tag, err := c.LatestReleaseTag("o", "r", false)
+	tag, err := c.LatestReleaseTag("o", "r", false, nil)
 	if err != nil {
 		t.Fatalf("LatestReleaseTag(): %v", err)
 	}
