@@ -2,7 +2,6 @@ package prepare
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -214,25 +213,6 @@ func copyTarballToDistdir(srcTarball, distdir string) error {
 // GitHub helpers — release view, create, upload
 // ---------------------------------------------------------------------------
 
-// ghReleaseNotFound reports whether err is gh's "release not found"
-// response: exit code 1 with "not found" on stderr. Stub runners produce
-// plain errors, so a not-found-shaped message also counts; every other
-// error (auth, network, rate limit) is a real failure.
-func ghReleaseNotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		if exitErr.ExitCode() != 1 {
-			return false
-		}
-		stderr := strings.ToLower(string(exitErr.Stderr)) + " " + strings.ToLower(err.Error())
-		return strings.Contains(stderr, "not found")
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "not found")
-}
-
 // ghReleaseViewExists checks if a GitHub release tag exists.
 func ghReleaseViewExists(tag, repo string, runner github.CmdRunner) (bool, error) {
 	cmd := exec.Command("gh", "release", "view", tag, "--json", "tagName,url")
@@ -243,7 +223,7 @@ func ghReleaseViewExists(tag, repo string, runner github.CmdRunner) (bool, error
 
 	out, err := runner.Output(cmd)
 	if err != nil {
-		if ghReleaseNotFound(err) {
+		if github.IsNotFound(err) {
 			return false, nil // release absent — not an error for our purposes
 		}
 		return false, fmt.Errorf("gh release view %s: %w", tag, err)

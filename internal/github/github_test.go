@@ -1,10 +1,93 @@
 package github
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// notFoundGHError builds an error that has gh's documented not-found shape:
+// exit code 1 with "not found" on stderr (as captured by exec.Cmd.Output).
+func notFoundGHError(t *testing.T) error {
+	t.Helper()
+	_, err := exec.Command("sh", "-c", "echo 'release not found' >&2; exit 1").Output()
+	if err == nil {
+		t.Fatal("test setup: expected sh to exit 1")
+	}
+	return err
+}
+
+// authGHError builds an exit-1 error with auth-flavored stderr — it must
+// never be mistaken for "release not found".
+func authGHError(t *testing.T) error {
+	t.Helper()
+	_, err := exec.Command("sh", "-c", "echo 'authentication required' >&2; exit 1").Output()
+	if err == nil {
+		t.Fatal("test setup: expected sh to exit 1")
+	}
+	return err
+}
+
+// argvRecorder records every command argv the client issues, tagged with
+// the CmdRunner method used (Run vs Output matters: only Output captures
+// stderr into ExitError, which IsNotFound depends on).
+type argvRecorder struct {
+	inner *StubRunner
+	argv  []recArgv
+}
+
+type recArgv struct {
+	method string // "Run" or "Output"
+	argv   string
+}
+
+func newArgvRecorder(inner *StubRunner) *argvRecorder {
+	return &argvRecorder{inner: inner}
+}
+
+func (r *argvRecorder) Run(cmd *exec.Cmd) error {
+	r.argv = append(r.argv, recArgv{"Run", cmdArgs(cmd)})
+	return r.inner.Run(cmd)
+}
+
+func (r *argvRecorder) Output(cmd *exec.Cmd) ([]byte, error) {
+	r.argv = append(r.argv, recArgv{"Output", cmdArgs(cmd)})
+	return r.inner.Output(cmd)
+}
+
+func (r *argvRecorder) ran(argv string) bool {
+	for _, a := range r.argv {
+		if a.argv == argv {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *argvRecorder) ranVia(method, argv string) bool {
+	for _, a := range r.argv {
+		if a.method == method && a.argv == argv {
+			return true
+		}
+	}
+	return false
+}
+
+// tempFileWith writes content to a temp file and returns its path + sha256 hex.
+func tempFileWith(t *testing.T, content string) (path, sum string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "asset.tar.gz")
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatalf("write temp file: %v", err)
+	}
+	h := sha256.Sum256([]byte(content))
+	return p, fmt.Sprintf("%x", h)
+}
 
 func TestNewClient(t *testing.T) {
 	c := NewClient()
@@ -188,32 +271,89 @@ func TestLatestReleaseTag_EmptyOutput(t *testing.T) {
 
 func TestEnsureRelease_Exists(t *testing.T) {
 	stub := NewStubRunner()
-	// gh release view v1.0.0 --repo owner/repo succeeds
-	stub.Outputs["gh release view v1.0.0 --repo owner/repo"] = []byte(`{"tagName":"v1.0.0"}`)
+	// gh release view v1.0.0 -R owner/repo succeeds
+	stub.Outputs["gh release view v1.0.0 -R owner/repo"] = []byte(`{"tagName":"v1.0.0"}`)
 
-	c := NewClientWithRunner(stub)
+	rec := newArgvRecorder(stub)
+	c := NewClientWithRunner(rec)
 	err := c.EnsureRelease("owner", "repo", "v1.0.0")
 	if err != nil {
 		t.Fatalf("EnsureRelease(): %v", err)
 	}
+	if rec.ran("gh release create v1.0.0 --title v1.0.0 --generate-notes -R owner/repo") {
+		t.Error("create must not be invoked when the release exists")
+	}
 }
 
-func TestEnsureRelease_Create(t *testing.T) {
+func TestEnsureRelease_NotFoundCreates(t *testing.T) {
 	stub := NewStubRunner()
-	// gh release view fails (not found)
-	stub.Errors["gh release view v2.0.0 --repo owner/repo"] = &exec.ExitError{}
-	// gh release create v2.0.0 --title v2.0.0 --generate-notes --repo owner/repo succeeds
+	// gh release view fails with gh's not-found shape
+	stub.Errors["gh release view v2.0.0 -R owner/repo"] = notFoundGHError(t)
 
-	c := NewClientWithRunner(stub)
+	rec := newArgvRecorder(stub)
+	c := NewClientWithRunner(rec)
 	err := c.EnsureRelease("owner", "repo", "v2.0.0")
 	if err != nil {
 		t.Fatalf("EnsureRelease(): %v", err)
+	}
+	if !rec.ran("gh release create v2.0.0 --title v2.0.0 --generate-notes -R owner/repo") {
+		t.Errorf("expected gh release create, ran: %v", rec.argv)
+	}
+}
+
+func TestEnsureRelease_AuthErrorDoesNotCreate(t *testing.T) {
+	// Plan 43 T1: an auth/network-flavored failure of `gh release view` must
+	// NOT fall through to `gh release create` — the create error would mask
+	// the real cause. Both error shapes matter: plain errors and exit-1
+	// ExitErrors with auth-flavored captured stderr.
+	for _, tt := range []struct {
+		name string
+		err  error
+	}{
+		{"plain", fmt.Errorf("gh: authentication required")},
+		{"exit_error_stderr", authGHError(t)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := newArgvRecorder(NewStubRunner())
+			rec.inner.Errors["gh release view v1.0.0 -R owner/repo"] = tt.err
+
+			c := NewClientWithRunner(rec)
+			err := c.EnsureRelease("owner", "repo", "v1.0.0")
+			if err == nil {
+				t.Fatal("EnsureRelease() must propagate the auth error")
+			}
+			if IsNotFound(err) {
+				t.Errorf("error %v misclassified as not-found", err)
+			}
+			for _, a := range rec.argv {
+				if strings.Contains(a.argv, "release create") {
+					t.Errorf("create must not be invoked on non-not-found errors, ran: %+v", rec.argv)
+				}
+			}
+		})
+	}
+}
+
+func TestEnsureRelease_ProbeCapturesStderr(t *testing.T) {
+	// The not-found discrimination reads ExitError.Stderr, which only
+	// exec.Cmd.Output captures — Cmd.Run leaves it nil. The probe must go
+	// through Output or IsNotFound never matches in production.
+	stub := NewStubRunner()
+	stub.Outputs["gh release view v1.0.0 -R owner/repo"] = []byte(`{"tagName":"v1.0.0"}`)
+
+	rec := newArgvRecorder(stub)
+	c := NewClientWithRunner(rec)
+	if err := c.EnsureRelease("owner", "repo", "v1.0.0"); err != nil {
+		t.Fatalf("EnsureRelease(): %v", err)
+	}
+	if !rec.ranVia("Output", "gh release view v1.0.0 -R owner/repo") {
+		t.Errorf("probe must use runner.Output (captures stderr), ran: %+v", rec.argv)
 	}
 }
 
 func TestEnsureRelease_ExistsDifferentOwner(t *testing.T) {
 	stub := NewStubRunner()
-	stub.Outputs["gh release view v3.0.0 --repo foo/bar"] = []byte(`{"tagName":"v3.0.0"}`)
+	stub.Outputs["gh release view v3.0.0 -R foo/bar"] = []byte(`{"tagName":"v3.0.0"}`)
 
 	c := NewClientWithRunner(stub)
 	err := c.EnsureRelease("foo", "bar", "v3.0.0")
@@ -224,56 +364,143 @@ func TestEnsureRelease_ExistsDifferentOwner(t *testing.T) {
 
 func TestEnsureRelease_CreateDifferentOwner(t *testing.T) {
 	stub := NewStubRunner()
-	stub.Errors["gh release view v3.0.0 --repo foo/bar"] = &exec.ExitError{}
+	stub.Errors["gh release view v3.0.0 -R foo/bar"] = notFoundGHError(t)
 
-	c := NewClientWithRunner(stub)
+	rec := newArgvRecorder(stub)
+	c := NewClientWithRunner(rec)
 	err := c.EnsureRelease("foo", "bar", "v3.0.0")
 	if err != nil {
 		t.Fatalf("EnsureRelease(): %v", err)
 	}
-}
-
-func TestUploadAsset(t *testing.T) {
-	stub := NewStubRunner()
-
-	c := NewClientWithRunner(stub)
-	err := c.UploadAsset("owner", "repo", "v1.0.0", "/path/to/file.tar.gz", "file.tar.gz", false)
-	if err != nil {
-		t.Fatalf("UploadAsset(): %v", err)
+	if !rec.ran("gh release create v3.0.0 --title v3.0.0 --generate-notes -R foo/bar") {
+		t.Errorf("expected gh release create -R foo/bar, ran: %v", rec.argv)
 	}
 }
 
-func TestUploadAsset_Clobber(t *testing.T) {
-	stub := NewStubRunner()
+// ---- Plan 43 T3: IsNotFound (moved from internal/prepare) ----
 
-	c := NewClientWithRunner(stub)
-	err := c.UploadAsset("owner", "repo", "v1.0.0", "/path/to/file.tar.gz", "file.tar.gz", true)
-	if err != nil {
-		t.Fatalf("UploadAsset(): %v", err)
+func TestIsNotFound(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"exit1_not_found_stderr", notFoundGHError(t), true},
+		{"exit1_auth_stderr", authGHError(t), false},
+		{"exit2_not_found_stderr", func() error {
+			_, err := exec.Command("sh", "-c", "echo 'not found' >&2; exit 2").Output()
+			return err
+		}(), false},
+		{"plain_error_not_found", fmt.Errorf("release not found"), true},
+		{"plain_error_auth", fmt.Errorf("gh: authentication required"), false},
+		{"exit_error_empty_stderr", &exec.ExitError{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsNotFound(tt.err); got != tt.want {
+				t.Errorf("IsNotFound(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 }
 
-func TestDownloadSourceTarball(t *testing.T) {
-	stub := NewStubRunner()
+func TestUploadAsset_DigestSkipClobber(t *testing.T) {
+	// Plan 43 T2: digest-aware upload contract.
+	//   asset absent            -> upload (no --clobber)
+	//   digest matches local    -> no upload at all
+	//   digest differs          -> upload with --clobber
+	const content = "deps-tarball-content"
+	filePath, localSum := tempFileWith(t, content)
 
-	c := NewClientWithRunner(stub)
-	_, err := c.DownloadSourceTarball("owner", "repo", "v1.0.0", "/tmp")
-	if err != nil {
-		t.Fatalf("DownloadSourceTarball(): %v", err)
-	}
-}
+	listKey := "gh release view v1.0.0 --json assets -R owner/repo"
 
-func TestDownloadSourceTarball_NoDestDir(t *testing.T) {
-	stub := NewStubRunner()
+	t.Run("absent_uploads_without_clobber", func(t *testing.T) {
+		rec := newArgvRecorder(NewStubRunner())
+		rec.inner.Outputs[listKey] = []byte(`{"assets":[]}`)
 
-	c := NewClientWithRunner(stub)
-	path, err := c.DownloadSourceTarball("owner", "repo", "v1.0.0", "")
-	if err != nil {
-		t.Fatalf("DownloadSourceTarball(): %v", err)
-	}
-	if path != "" {
-		t.Errorf("path = %q, want empty string", path)
-	}
+		c := NewClientWithRunner(rec)
+		if err := c.UploadAsset("owner", "repo", "v1.0.0", filePath, "file.tar.gz"); err != nil {
+			t.Fatalf("UploadAsset(): %v", err)
+		}
+		want := "gh release upload v1.0.0 " + filePath + " -R owner/repo"
+		if !rec.ran(want) {
+			t.Errorf("expected %q, ran: %v", want, rec.argv)
+		}
+	})
+
+	t.Run("digest_match_skips_upload", func(t *testing.T) {
+		rec := newArgvRecorder(NewStubRunner())
+		rec.inner.Outputs[listKey] = []byte(fmt.Sprintf(
+			`{"assets":[{"name":"file.tar.gz","digest":"sha256:%s"}]}`, localSum))
+
+		c := NewClientWithRunner(rec)
+		if err := c.UploadAsset("owner", "repo", "v1.0.0", filePath, "file.tar.gz"); err != nil {
+			t.Fatalf("UploadAsset(): %v", err)
+		}
+		for _, a := range rec.argv {
+			if strings.Contains(a.argv, "release upload") {
+				t.Errorf("identical digest must skip upload, ran: %+v", rec.argv)
+			}
+		}
+	})
+
+	t.Run("digest_mismatch_clobbers", func(t *testing.T) {
+		rec := newArgvRecorder(NewStubRunner())
+		rec.inner.Outputs[listKey] = []byte(
+			`{"assets":[{"name":"file.tar.gz","digest":"sha256:deadbeef"}]}`)
+
+		c := NewClientWithRunner(rec)
+		if err := c.UploadAsset("owner", "repo", "v1.0.0", filePath, "file.tar.gz"); err != nil {
+			t.Fatalf("UploadAsset(): %v", err)
+		}
+		want := "gh release upload v1.0.0 " + filePath + " -R owner/repo --clobber"
+		if !rec.ran(want) {
+			t.Errorf("expected %q, ran: %v", want, rec.argv)
+		}
+	})
+
+	t.Run("digest_absent_clobbers", func(t *testing.T) {
+		// gh versions without the digest field (or an asset lacking it):
+		// the asset exists but its sum is unknown — clobber, because a
+		// plain upload would fail on the pre-existing asset.
+		rec := newArgvRecorder(NewStubRunner())
+		rec.inner.Outputs[listKey] = []byte(`{"assets":[{"name":"file.tar.gz"}]}`)
+
+		c := NewClientWithRunner(rec)
+		if err := c.UploadAsset("owner", "repo", "v1.0.0", filePath, "file.tar.gz"); err != nil {
+			t.Fatalf("UploadAsset(): %v", err)
+		}
+		want := "gh release upload v1.0.0 " + filePath + " -R owner/repo --clobber"
+		if !rec.ran(want) {
+			t.Errorf("expected %q, ran: %+v", want, rec.argv)
+		}
+	})
+
+	t.Run("non_sha256_digest_clobbers", func(t *testing.T) {
+		rec := newArgvRecorder(NewStubRunner())
+		rec.inner.Outputs[listKey] = []byte(
+			`{"assets":[{"name":"file.tar.gz","digest":"sha512:deadbeef"}]}`)
+
+		c := NewClientWithRunner(rec)
+		if err := c.UploadAsset("owner", "repo", "v1.0.0", filePath, "file.tar.gz"); err != nil {
+			t.Fatalf("UploadAsset(): %v", err)
+		}
+		want := "gh release upload v1.0.0 " + filePath + " -R owner/repo --clobber"
+		if !rec.ran(want) {
+			t.Errorf("expected %q, ran: %+v", want, rec.argv)
+		}
+	})
+
+	t.Run("missing_local_file_errors", func(t *testing.T) {
+		rec := newArgvRecorder(NewStubRunner())
+		rec.inner.Outputs[listKey] = []byte(`{"assets":[]}`)
+
+		c := NewClientWithRunner(rec)
+		if err := c.UploadAsset("owner", "repo", "v1.0.0", "/nonexistent/asset.tar.gz", "file.tar.gz"); err == nil {
+			t.Error("UploadAsset() must error when the local file is missing")
+		}
+	})
 }
 
 func TestListReleaseAssets(t *testing.T) {
@@ -287,7 +514,7 @@ func TestListReleaseAssets(t *testing.T) {
 		{Name: "pkg-1.0.0-src.zip", URL: "https://github.com/owner/repo/releases/download/v1.0.0/pkg-1.0.0-src.zip"},
 	}
 	outJSON, _ := json.Marshal(map[string]interface{}{"assets": assets})
-	stub.Outputs["gh release view v1.0.0 --json assets"] = outJSON
+	stub.Outputs["gh release view v1.0.0 --json assets -R owner/repo"] = outJSON
 
 	c := NewClientWithRunner(stub)
 	result, err := c.ListReleaseAssets("owner", "repo", "v1.0.0")
@@ -316,7 +543,7 @@ func TestListReleaseAssets_ChecksumMatch(t *testing.T) {
 		{Name: "pkg-1.0.0.tar.gz", URL: "https://github.com/owner/repo/releases/download/v1.0.0/pkg-1.0.0.tar.gz"},
 	}
 	outJSON, _ := json.Marshal(map[string]interface{}{"assets": assets})
-	stub.Outputs["gh release view v1.0.0 --json assets"] = outJSON
+	stub.Outputs["gh release view v1.0.0 --json assets -R owner/repo"] = outJSON
 
 	c := NewClientWithRunner(stub)
 	result, err := c.ListReleaseAssets("owner", "repo", "v1.0.0")
@@ -328,55 +555,35 @@ func TestListReleaseAssets_ChecksumMatch(t *testing.T) {
 	}
 }
 
-func TestListReleaseAssets_ChecksumMismatch(t *testing.T) {
-	// Test case: asset exists with different checksum → clobber
+func TestListReleaseAssets_ParsesDigest(t *testing.T) {
+	// Plan 43 T2: ListReleaseAssets must surface the per-asset digest
+	// (algorithm-tagged "sha256:..."), normalized to the bare hex sum.
 	stub := NewStubRunner()
-
-	assets := []struct {
-		Name string `json:"name"`
-		URL  string `json:"url"`
-	}{
-		{Name: "pkg-1.0.0.tar.gz", URL: "https://github.com/owner/repo/releases/download/v1.0.0/pkg-1.0.0.tar.gz"},
-	}
-	outJSON, _ := json.Marshal(map[string]interface{}{"assets": assets})
-	stub.Outputs["gh release view v1.0.0 --json assets"] = outJSON
-
-	c := NewClientWithRunner(stub)
-	_, err := c.ListReleaseAssets("owner", "repo", "v1.0.0")
-	if err != nil {
-		t.Fatalf("ListReleaseAssets(): %v", err)
-	}
-	// Upload with --clobber
-	err = c.UploadAsset("owner", "repo", "v1.0.0", "/path/file.tar.gz", "file.tar.gz", true)
-	if err != nil {
-		t.Fatalf("UploadAsset(): %v", err)
-	}
-}
-
-func TestListReleaseAssets_NewAsset(t *testing.T) {
-	// Test case: no existing asset → upload
-	stub := NewStubRunner()
-	stub.Outputs["gh release view v1.0.0 --json assets"] = []byte(`{"assets":[]}`)
+	stub.Outputs["gh release view v1.0.0 --json assets -R owner/repo"] = []byte(
+		`{"assets":[` +
+			`{"name":"a.tar.gz","digest":"sha256:abc123"},` +
+			`{"name":"b.tar.gz"}` +
+			`]}`)
 
 	c := NewClientWithRunner(stub)
 	result, err := c.ListReleaseAssets("owner", "repo", "v1.0.0")
 	if err != nil {
 		t.Fatalf("ListReleaseAssets(): %v", err)
 	}
-	if len(result) != 0 {
-		t.Fatalf("ListReleaseAssets() returned %d assets, want 0", len(result))
+	if len(result) != 2 {
+		t.Fatalf("returned %d assets, want 2", len(result))
 	}
-
-	// Upload new asset
-	err = c.UploadAsset("owner", "repo", "v1.0.0", "/path/file.tar.gz", "file.tar.gz", false)
-	if err != nil {
-		t.Fatalf("UploadAsset(): %v", err)
+	if result[0].SHA256 != "abc123" {
+		t.Errorf("SHA256 = %q, want abc123 (algorithm prefix stripped)", result[0].SHA256)
+	}
+	if result[1].SHA256 != "" {
+		t.Errorf("SHA256 = %q, want empty when absent", result[1].SHA256)
 	}
 }
 
 func TestListReleaseAssets_Empty(t *testing.T) {
 	stub := NewStubRunner()
-	stub.Outputs["gh release view v1.0.0 --json assets"] = []byte(`{"assets":[]}`)
+	stub.Outputs["gh release view v1.0.0 --json assets -R owner/repo"] = []byte(`{"assets":[]}`)
 
 	c := NewClientWithRunner(stub)
 	result, err := c.ListReleaseAssets("owner", "repo", "v1.0.0")
@@ -390,7 +597,7 @@ func TestListReleaseAssets_Empty(t *testing.T) {
 
 func TestListReleaseAssets_GHError(t *testing.T) {
 	stub := NewStubRunner()
-	stub.Errors["gh release view v1.0.0 --json assets"] = &exec.ExitError{}
+	stub.Errors["gh release view v1.0.0 --json assets -R owner/repo"] = &exec.ExitError{}
 
 	c := NewClientWithRunner(stub)
 	_, err := c.ListReleaseAssets("owner", "repo", "v1.0.0")
@@ -401,7 +608,7 @@ func TestListReleaseAssets_GHError(t *testing.T) {
 
 func TestListReleaseAssets_MalformedJSON(t *testing.T) {
 	stub := NewStubRunner()
-	stub.Outputs["gh release view v1.0.0 --json assets"] = []byte("not json")
+	stub.Outputs["gh release view v1.0.0 --json assets -R owner/repo"] = []byte("not json")
 
 	c := NewClientWithRunner(stub)
 	_, err := c.ListReleaseAssets("owner", "repo", "v1.0.0")

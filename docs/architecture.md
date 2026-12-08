@@ -65,7 +65,7 @@
      │   └── sourcehut.go        ── SourceHut provider
      │
      ├── internal/github/        ── GitHub operations
-     │   └── github.go           ── Releases, tags, file download
+     │   └── github.go           ── gh CLI client: releases, tags, digest-aware upload
      │
      ├── internal/git/           ── Native git operations
      │   └── git.go              ── go-git wrapper

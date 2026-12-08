@@ -1,8 +1,12 @@
 package github
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -10,7 +14,6 @@ import (
 	"bennypowers.dev/larry/internal/git"
 	"bennypowers.dev/larry/internal/output"
 	"bennypowers.dev/larry/internal/version"
-	"github.com/go-git/go-git/v5/plumbing"
 )
 
 // CmdRunner abstracts exec.Command for testing.
@@ -239,63 +242,117 @@ func (c *Client) PrereleaseReleaseTags(owner, repo string) (map[string]bool, err
 	return set, nil
 }
 
+// IsNotFound reports whether err is gh's "release not found" response:
+// exit code 1 with "not found" on stderr. It reads ExitError.Stderr,
+// which only exec.Cmd.Output captures — callers must probe through an
+// Output-based path (e.g. Client.gh), never Cmd.Run, or stderr is nil and
+// a genuine not-found is misread as a hard failure. Stub runners produce
+// plain errors, so a not-found-shaped message also counts; every other
+// error (auth, network, rate limit) is a real failure and must not be
+// reinterpreted as "the release does not exist".
+func IsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if exitErr.ExitCode() != 1 {
+			return false
+		}
+		stderr := strings.ToLower(string(exitErr.Stderr)) + " " + strings.ToLower(err.Error())
+		return strings.Contains(stderr, "not found")
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "not found")
+}
+
 // EnsureRelease ensures a GitHub release exists for the given tag.
-// If it doesn't exist, creates it with gh release create.
+// If the release does not exist, creates it with gh release create.
+// Any `gh release view` failure that is not the not-found shape (auth,
+// network, missing gh) propagates — creating a release on top of an auth
+// error would only produce a more confusing failure.
 func (c *Client) EnsureRelease(owner, repo, tag string) error {
-	// Check if release exists
-	cmd := exec.Command("gh", "release", "view", tag, "--repo", owner+"/"+repo)
-	cmd.Env = c.env
-	if err := c.runner.Run(cmd); err != nil {
-		// Release doesn't exist, create it
-		cmd = exec.Command("gh", "release", "create", tag,
+	// Probe through gh (Output) — Cmd.Run would leave ExitError.Stderr nil,
+	// defeating the IsNotFound discrimination below.
+	if _, err := c.gh("release", "view", tag, "-R", owner+"/"+repo); err != nil {
+		if !IsNotFound(err) {
+			return fmt.Errorf("gh release view %s: %w", tag, err)
+		}
+		cmd := exec.Command("gh", "release", "create", tag,
 			"--title", tag,
 			"--generate-notes",
-			"--repo", owner+"/"+repo)
+			"-R", owner+"/"+repo)
 		cmd.Env = c.env
-		return c.runner.Run(cmd)
+		if err := c.runner.Run(cmd); err != nil {
+			return fmt.Errorf("gh release create %s: %w", tag, err)
+		}
 	}
 	return nil
 }
 
-// UploadAsset uploads a file to a GitHub release.
-// If the asset already exists with the same SHA-256, it skips the upload.
-// If the asset exists with a different checksum, it uses --clobber.
-func (c *Client) UploadAsset(owner, repo, tag, filePath, assetName string, clobber bool) error {
-	cmd := exec.Command("gh", "release", "upload", tag, filePath, "--clobber")
-	cmd.Env = c.env
-	return c.runner.Run(cmd)
-}
-
-// DownloadSourceTarball downloads the source tarball for a release tag.
-// Returns the path to the downloaded file.
-func (c *Client) DownloadSourceTarball(owner, repo, tag string, destDir string) (string, error) {
-	filename := fmt.Sprintf("%s.tar.gz", repo)
-	destPath := ""
-	if destDir != "" {
-		destPath = fmt.Sprintf("%s/%s", destDir, filename)
+// UploadAsset uploads a file to a GitHub release, honoring the
+// skip-if-identical contract: the release's existing asset digest
+// (`gh release view --json assets` reports "sha256:<hex>" per asset) is
+// compared against the local file's SHA-256. Identical → no upload. Changed
+// → upload with --clobber. Absent → plain upload.
+func (c *Client) UploadAsset(owner, repo, tag, filePath, assetName string) error {
+	localSum, err := fileSHA256(filePath)
+	if err != nil {
+		return fmt.Errorf("hash %s: %w", filePath, err)
 	}
 
-	args := []string{"release", "download", tag, "--pattern", filename}
-	if destPath != "" {
-		args = append(args, "-O", destPath)
+	assets, err := c.ListReleaseAssets(owner, repo, tag)
+	if err != nil {
+		return err
+	}
+
+	args := []string{"release", "upload", tag, filePath, "-R", owner + "/" + repo}
+	for _, a := range assets {
+		if a.Name != assetName {
+			continue
+		}
+		if a.SHA256 != "" && strings.EqualFold(a.SHA256, localSum) {
+			output.Debugf("asset %s already uploaded with identical digest, skipping", assetName)
+			return nil
+		}
+		// Asset exists but the digest is absent (older gh) or differs:
+		// a plain upload would fail on the pre-existing asset, so clobber.
+		args = append(args, "--clobber")
+		break
 	}
 
 	cmd := exec.Command("gh", args...)
 	cmd.Env = c.env
 	if err := c.runner.Run(cmd); err != nil {
-		return "", fmt.Errorf("gh release download: %w", err)
+		return fmt.Errorf("gh release upload %s: %w", tag, err)
 	}
-
-	return destPath, nil
+	return nil
 }
 
-// ListReleaseAssets lists assets for a release.
+// fileSHA256 returns the lowercase hex SHA-256 of a file's contents.
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ListReleaseAssets lists assets for a release. The repository is always
+// pinned via -R owner/repo — never resolved from the working directory.
+// Digests (when the API reports them) are normalized to bare hex, i.e.
+// "sha256:abc…" becomes "abc…".
 func (c *Client) ListReleaseAssets(owner, repo, tag string) ([]Asset, error) {
 	output, err := c.gh(
 		"release",
 		"view",
 		tag,
 		"--json", "assets",
+		"-R", owner+"/"+repo,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("gh release view assets: %w", err)
@@ -303,10 +360,9 @@ func (c *Client) ListReleaseAssets(owner, repo, tag string) ([]Asset, error) {
 
 	var result struct {
 		Assets []struct {
-			Name string `json:"name"`
-			URL  string `json:"url"`
-			// Note: SHA-256 is not directly available in gh release view --json
-			// We'll need to compute it from the local file
+			Name   string `json:"name"`
+			URL    string `json:"url"`
+			Digest string `json:"digest"`
 		}
 	}
 	if err := json.Unmarshal(output, &result); err != nil {
@@ -316,17 +372,23 @@ func (c *Client) ListReleaseAssets(owner, repo, tag string) ([]Asset, error) {
 	assets := make([]Asset, len(result.Assets))
 	for i, a := range result.Assets {
 		assets[i] = Asset{
-			Name: a.Name,
-			URL:  a.URL,
+			Name:   a.Name,
+			URL:    a.URL,
+			SHA256: normalizeDigest(a.Digest),
 		}
 	}
 	return assets, nil
 }
 
-// GetTagCommit resolves a tag to its commit hash using go-git.
-// This is a helper for the provider layer to get commit info for tags.
-func GetTagCommit(repo *git.Repo, tag string) (plumbing.Hash, error) {
-	return repo.ResolveTag(tag)
+// normalizeDigest strips the algorithm tag from an asset digest
+// ("sha256:abc…" → "abc"). Digests of another algorithm are returned
+// unchanged — they never match a local SHA-256, so UploadAsset clobbers
+// rather than silently skipping.
+func normalizeDigest(digest string) string {
+	if i := strings.Index(digest, ":"); i > 0 && strings.EqualFold(digest[:i], "sha256") {
+		return digest[i+1:]
+	}
+	return digest
 }
 
 // GetLatestTag returns the latest tag name from the repository.

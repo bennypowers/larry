@@ -53,8 +53,12 @@ deletions land.
       userinfo / port (one rate-limit bucket per host), UA is
       `larry/<version.BuildVersion>` injected via Makefile ldflags; sourcehut
       test asserts `Content-Type: application/json` on the wire.
-- [ ] `43-PLAN-GITHUB-CLIENT.md` — `internal/github`: one gh client —
-      not-found discrimination, digest-aware upload, `--repo` everywhere
+- [x] `43-PLAN-GITHUB-CLIENT.md` — ✅ done: `internal/github` is the one gh
+      client — `IsNotFound` not-found predicate (moved from prepare; `EnsureRelease`
+      only creates on a real not-found), digest-aware `UploadAsset` (skip on identical
+      `sha256:` digest, `--clobber` on mismatch, `clobber` param deleted), `-R owner/repo`
+      on every release method, dead exports (`DownloadSourceTarball`, `GetTagCommit`)
+      deleted; `GetLatestTag` kept (providers caller).
 - [ ] `44-PLAN-EBUILD-PARSER-UNIFICATION.md` — `internal/ebuild` +
       `internal/upstream`: kill the three ebuild-info parsers and the
       second variable map; fix `splitSRCURI` + `mirror://` mappings
@@ -69,6 +73,17 @@ deletions land.
       `cmd/larry`: no bare `fmt.Print*`; writers via config structs
 - [ ] `48-PLAN-REPO-HYGIENE.md` — junk fixtures in `internal/bump`,
       root-level test package, dead-export sweep (runs last)
+
+Plan 43 (github client) ✅ done: `internal/github` is now the one gh client. New exported
+`IsNotFound` (moved from `prepare.ghReleaseNotFound`); `EnsureRelease` only falls through
+to `create` on a real not-found and propagates auth/network errors; `UploadAsset` implements
+the documented skip-if-identical contract by comparing the local SHA-256 against the
+asset digest from `gh release view --json assets` (verified: gh ≥ 2.102 reports `digest`
+per asset) and `--clobber`s only on mismatch — the `clobber bool` parameter is deleted;
+every release method passes `-R owner/repo` (no cwd dependence). Dead exports
+`DownloadSourceTarball`/`GetTagCommit` deleted with their tests; `GetLatestTag` kept
+(live caller in `internal/providers`). The vendored.go/npm.go argv copies remain — plan 45
+deletes them and re-points callers at this package.
 
 Plan 42 (httpclient fidelity) ✅ done: prototype-clone request path in
 `internal/httpclient` — caller headers and context survive, retry replays the
