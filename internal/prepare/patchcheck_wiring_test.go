@@ -144,15 +144,22 @@ func TestPrepareGeneric_PatchFailureAbortsBeforeManifest(t *testing.T) {
 	}
 }
 
-func TestPrepareGeneric_NoPatchesSkipsSilently(t *testing.T) {
+func TestPrepareGeneric_NoPatchRefsSkipsSilently(t *testing.T) {
+	// Plan 41: with no PATCHES and no epatch/eapply references the fs
+	// fallback fires — so a truly silent skip needs the files/ directory
+	// gone too. (Orphan patches in files/ are warn-checked; see
+	// patchcheck_detect_test.go.)
 	ei, pkgDir, distdir, seq, _ := fixturePatchedPkg(t, "EAPI=8\nSRC_URI=\"https://example.invalid/${P}.tar.gz\"\n")
+	if err := os.RemoveAll(filepath.Join(pkgDir, "files")); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &PrepareConfig{Distdir: distdir, Overlay: filepath.Dir(filepath.Dir(pkgDir))}
 
 	if err := prepareGeneric(ei, cfg); err != nil {
 		t.Fatalf("prepareGeneric: %v", err)
 	}
 	if strings.Contains(strings.Join(*seq, " "), "patchtool:") {
-		t.Fatalf("no PATCHES → no patch tool calls: %q", *seq)
+		t.Fatalf("no patch refs and no files/ → no patch tool calls: %q", *seq)
 	}
 }
 
@@ -314,8 +321,8 @@ func TestPatchCheck_SuccessEventIsStepNotDone(t *testing.T) {
 	ei, pkgDir, distdir, _, _ := fixturePatchedPkg(t, patchedBody)
 	var events []ProgressEvent
 	cfg := &PrepareConfig{
-		Distdir: distdir,
-		Overlay: filepath.Dir(filepath.Dir(pkgDir)),
+		Distdir:  distdir,
+		Overlay:  filepath.Dir(filepath.Dir(pkgDir)),
 		Progress: func(ev ProgressEvent) { events = append(events, ev) },
 	}
 

@@ -224,15 +224,20 @@ func composePrefetch(first, second func(string, string) error) func(string, stri
 	}
 }
 
-// PatchCheck dry-runs every PATCHES entry against the unpacked primary
+// PatchCheck dry-runs every patch reference against the unpacked primary
 // source. It is a prepare-pipeline step (wired as the Prefetch hook): a
 // failure aborts prepare before the Manifest is touched.
 //
-// Warn-and-skip (never fail): no PATCHES, live 9999 ebuilds,
+// Patch references come from ebuild.DetectPatchRefs: PATCHES entries and
+// epatch/eapply arguments are fatal on failure; the files/ fs fallback is a
+// heuristic (the file may be unreferenced or stale), so its failures — and
+// fetch/unpack failures — only warn.
+//
+// Warn-and-skip (never fail): no patch references, live 9999 ebuilds,
 // `patch_check: false` in .larry/config.yaml, and an unresolvable primary
 // source.
 func PatchCheck(ei *ebuild.EbuildInfo, cfg *PrepareConfig, pkgDir, distdir string) error {
-	entries := ebuild.ExtractPatches(ei.Raw)
+	entries, fromFS := ebuild.DetectPatchRefs(ei.Raw, filepath.Join(pkgDir, "files"))
 	if len(entries) == 0 {
 		return nil
 	}
@@ -259,14 +264,22 @@ func PatchCheck(ei *ebuild.EbuildInfo, cfg *PrepareConfig, pkgDir, distdir strin
 		return nil
 	}
 
+	scanNote := ""
+	if fromFS {
+		scanNote = " (files/ scan — heuristic)"
+	}
 	cfg.report(ProgressEvent{
 		Kind: ProgressStep, Package: pkgName, Step: "patches",
-		Message: fmt.Sprintf("%d patch(es) against %s", len(entries), name),
+		Message: fmt.Sprintf("%d patch(es)%s against %s", len(entries), scanNote, name),
 	})
 
 	tarPath := filepath.Join(distdir, name)
 	if _, err := os.Stat(tarPath); os.IsNotExist(err) {
 		if err := ensureDistfile(distdir, url, name, cfg.HTTPClient); err != nil {
+			if fromFS {
+				warnToLogger(cfg, fmt.Sprintf("%s: patch dry-run skipped — distfile unavailable: %v%s", pkgName, err, scanNote))
+				return nil
+			}
 			return err
 		}
 	}
@@ -285,6 +298,10 @@ func PatchCheck(ei *ebuild.EbuildInfo, cfg *PrepareConfig, pkgDir, distdir strin
 		return err
 	}
 	if err := unpackPrimarySource(tarPath, srcDir); err != nil {
+		if fromFS {
+			warnToLogger(cfg, fmt.Sprintf("%s: patch dry-run skipped — %v%s", pkgName, err, scanNote))
+			return nil
+		}
 		return err
 	}
 	srcDir, err = resolvePatchRoot(srcDir)
@@ -309,6 +326,10 @@ func PatchCheck(ei *ebuild.EbuildInfo, cfg *PrepareConfig, pkgDir, distdir strin
 
 	if len(failures) > 0 {
 		msg := strings.Join(failures, "; ")
+		if fromFS {
+			warnToLogger(cfg, fmt.Sprintf("%s: patch dry-run warning%s: %s", pkgName, scanNote, msg))
+			return nil
+		}
 		cfg.report(ProgressEvent{
 			Kind: ProgressError, Package: pkgName, Step: "patches",
 			Message: msg, Err: fmt.Errorf("patch dry-run: %s", msg),
@@ -321,7 +342,7 @@ func PatchCheck(ei *ebuild.EbuildInfo, cfg *PrepareConfig, pkgDir, distdir strin
 	// patches step stays running until the next step (manifest) reports.
 	cfg.report(ProgressEvent{
 		Kind: ProgressStep, Package: pkgName, Step: "patches",
-		Message: fmt.Sprintf("patches: %d/%d apply cleanly", applied, len(entries)),
+		Message: fmt.Sprintf("patches%s: %d/%d apply cleanly", scanNote, applied, len(entries)),
 	})
 	return nil
 }
