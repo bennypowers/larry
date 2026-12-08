@@ -1,4 +1,4 @@
-package main
+package test
 
 import (
 	"os"
@@ -6,12 +6,20 @@ import (
 	"testing"
 )
 
+// containerfilePath is the shipped test Containerfile that
+// findContainerfile (container.go) resolves at the overlay root. go test
+// always runs with the working directory set to the package directory, so
+// this relative path is deterministic. The real file is verified rather
+// than a testdata copy: a copy would drift from the shipped Containerfile
+// and test a snapshot the production path never reads.
+const containerfilePath = "../../Containerfile.larry-test"
+
 // readContainerfile reads and returns the Containerfile content.
 func readContainerfile(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile("Containerfile.larry-test")
+	b, err := os.ReadFile(containerfilePath)
 	if err != nil {
-		t.Fatalf("read Containerfile.larry-test: %v", err)
+		t.Fatalf("read %s: %v", containerfilePath, err)
 	}
 	return string(b)
 }
@@ -31,12 +39,12 @@ func stripComments(content string) []string {
 // --- TestContainerfile_Present ---
 
 func TestContainerfile_Present(t *testing.T) {
-	info, err := os.Stat("Containerfile.larry-test")
+	info, err := os.Stat(containerfilePath)
 	if err != nil {
-		t.Fatalf("Containerfile.larry-test does not exist or is not accessible: %v", err)
+		t.Fatalf("%s does not exist or is not accessible: %v", containerfilePath, err)
 	}
 	if info.Size() == 0 {
-		t.Fatal("Containerfile.larry-test is empty")
+		t.Fatalf("%s is empty", containerfilePath)
 	}
 }
 

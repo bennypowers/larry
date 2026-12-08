@@ -25,7 +25,6 @@ const (
 	Untracked  = git.Untracked
 	Modified   = git.Modified
 	Deleted    = git.Deleted
-	Unmodified = git.Unmodified
 )
 
 // Repo wraps a go-git repository.
@@ -168,40 +167,6 @@ func ResolveOverlayDir() (string, error) {
 		return "", err
 	}
 	return w.Filesystem.Root(), nil
-}
-
-// ResolveTag resolves a tag name to its commit hash.
-// For annotated tags, this follows the tag object to the underlying commit.
-func (r *Repo) ResolveTag(tag string) (plumbing.Hash, error) {
-	ref, err := r.repo.Reference(plumbing.ReferenceName("refs/tags/"+tag), true)
-	if err != nil {
-		return plumbing.Hash{}, fmt.Errorf("tag %q: %w", tag, err)
-	}
-
-	hash := ref.Hash()
-
-	// Lightweight tag (directly points to commit)
-	if ref.Type() == plumbing.HashReference {
-		return hash, nil
-	}
-
-	// Annotated tag — resolve through tag object to commit
-	tagObj, err := r.repo.TagObject(hash)
-	if err == nil {
-		commit, err := tagObj.Commit()
-		if err != nil {
-			return plumbing.Hash{}, fmt.Errorf("tag %q: failed to resolve commit: %w", tag, err)
-		}
-		return commit.Hash, nil
-	}
-
-	// Maybe it's a commit directly (rare edge case)
-	_, err = r.repo.CommitObject(hash)
-	if err == nil {
-		return hash, nil
-	}
-
-	return plumbing.Hash{}, fmt.Errorf("tag %q is not a commit or tag object", tag)
 }
 
 // readGitAuthor reads user.name and user.email from git config.
@@ -369,40 +334,9 @@ func removeGitSuffix(url string) string {
 	return url
 }
 
-// LatestCommit returns the hash of the HEAD commit.
-func (r *Repo) LatestCommit() (string, error) {
-	head, err := r.repo.Head()
-	if err != nil {
-		return "", err
-	}
-	return head.Hash().String(), nil
-}
-
-// CommitByTag returns the commit hash for a given tag name.
-// For annotated tags, this follows the tag object to the underlying commit.
-// This is a convenience wrapper around ResolveTag that returns a string hash.
-func (r *Repo) CommitByTag(tag string) (string, error) {
-	hash, err := r.ResolveTag(tag)
-	if err != nil {
-		return "", err
-	}
-	return hash.String(), nil
-}
-
 // Worktree returns the worktree for this repository.
 func (r *Repo) Worktree() (*git.Worktree, error) {
 	return r.repo.Worktree()
-}
-
-// HasRemote checks if the repository has a remote with the given name.
-func (r *Repo) HasRemote(name string) bool {
-	_, err := r.repo.Remote(name)
-	return err == nil
-}
-
-// GetRemote returns the *git.Remote for the given name.
-func (r *Repo) GetRemote(name string) (*git.Remote, error) {
-	return r.repo.Remote(name)
 }
 
 // Commit stages all tracked changes and creates a commit with the given message.

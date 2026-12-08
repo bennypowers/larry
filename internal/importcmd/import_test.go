@@ -1016,7 +1016,7 @@ func TestImport_ProvenanceLines(t *testing.T) {
 	}
 
 	// Check that provenance lines were logged
-	msgs := log.Messages()
+	msgs := log.messages()
 	found := false
 	for _, m := range msgs {
 		if strings.Contains(m, "Importing dev-lisp/foo") && strings.Contains(m, "from ::") {

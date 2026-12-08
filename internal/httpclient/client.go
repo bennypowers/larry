@@ -11,7 +11,6 @@ import (
 
 	"bennypowers.dev/larry/internal/output"
 	"bennypowers.dev/larry/internal/ratelimit"
-	"bennypowers.dev/larry/internal/remoteid"
 	"bennypowers.dev/larry/internal/version"
 )
 
@@ -157,27 +156,6 @@ func prepareAttempt(req *http.Request) (func() *http.Request, error) {
 		}
 		return clone
 	}, nil
-}
-
-// NewClientForProvider creates an HTTP client optimized for a specific provider type.
-// It reuses the provided rate limiter (which should already be configured for the provider).
-func NewClientForProvider(rl *ratelimit.RateLimiter, rtype remoteid.RemoteIdType) *Client {
-	_ = rtype // provider type is used for rate limiter config (applied via rl)
-	return NewClientWithLimiterAndTransport(rl, nil)
-}
-
-// ParseRateHeaders extracts rate-limit information from response headers.
-func ParseRateHeaders(resp *http.Response) map[string]string {
-	if resp == nil {
-		return nil
-	}
-	headers := make(map[string]string)
-	for _, key := range []string{"X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Limit", "Retry-After"} {
-		if val := resp.Header.Get(key); val != "" {
-			headers[key] = val
-		}
-	}
-	return headers
 }
 
 func (c *Client) doWithRateLimit(req *http.Request) (*http.Response, error) {

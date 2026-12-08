@@ -2,7 +2,6 @@ package ebuild
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 )
@@ -54,26 +53,6 @@ func detectFromRaw(raw string) PackageType {
 
 	// 5. generic
 	return TypeGeneric
-}
-
-// DetectType determines the package type from an ebuild file path.
-// It reads the ebuild content and delegates to detectFromRaw.
-func DetectType(ebuildPath string) (PackageType, error) {
-	return DetectTypeForce(ebuildPath, "")
-}
-
-// DetectTypeForce determines the package type, forcing a specific type if specified.
-func DetectTypeForce(ebuildPath string, force PackageType) (PackageType, error) {
-	if force != "" {
-		return force, nil
-	}
-
-	data, err := os.ReadFile(ebuildPath)
-	if err != nil {
-		return TypeUnknown, err
-	}
-
-	return detectFromRaw(string(data)), nil
 }
 
 // DetectTypeFromInfo determines the package type from parsed EbuildInfo,

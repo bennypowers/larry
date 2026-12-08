@@ -173,28 +173,6 @@ func TestRemoteId_Invalid(t *testing.T) {
 	}
 }
 
-// ---- TestRemoteId_Parse_XML ----
-
-func TestRemoteId_Parse_XML(t *testing.T) {
-	xmlContent := []byte(`
-<remote-id type="github">
-  golang/go
-</remote-id>`)
-	r, err := ParseRemoteId(xmlContent)
-	if err != nil {
-		t.Fatalf("ParseRemoteId() error = %v", err)
-	}
-	if r.Type != TypeGitHub {
-		t.Errorf("Type = %v, want %v", r.Type, TypeGitHub)
-	}
-	if r.Owner != "golang" {
-		t.Errorf("Owner = %q, want %q", r.Owner, "golang")
-	}
-	if r.Repo != "go" {
-		t.Errorf("Repo = %q, want %q", r.Repo, "go")
-	}
-}
-
 // ---- TestRemoteId_String ----
 
 func TestRemoteId_String(t *testing.T) {
@@ -236,25 +214,5 @@ func TestRemoteId_IsZero(t *testing.T) {
 	valid := &RemoteId{Type: TypeGitHub, Owner: "golang", Repo: "go"}
 	if valid.IsZero() {
 		t.Error("non-empty RemoteId should not be zero")
-	}
-}
-
-// ---- TestRemoteId_BackwardsCompat ----
-
-func TestRemoteId_BackwardsCompat(t *testing.T) {
-	// Legacy <upstream> tags should parse without error
-	xmlContent := []byte(`
-<upstream>
-  <bugs-to>https://github.com/golang/go/issues</bugs-to>
-  <maintainer>
-    <email>gopher@golang.org</email>
-    <name>Go Team</name>
-  </maintainer>
-</upstream>`)
-	r, err := ParseRemoteId(xmlContent)
-	// Legacy upstream doesn't have a type attr, so should return an error or nil
-	// (this is acceptable — backwards compat means it doesn't crash)
-	if err == nil && r != nil {
-		t.Logf("ParseRemoteId on legacy upstream returned: %+v", r)
 	}
 }

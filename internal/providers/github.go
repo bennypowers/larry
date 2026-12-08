@@ -576,27 +576,6 @@ func (t targetUnion) dateString() string {
 	return ""
 }
 
-// FetchLatestVersionWithRepo fetches the latest version from a local repo's origin.
-// This is used by the upstream command when a remote-id is available but we need
-// to resolve tags from the local git repo.
-func (p *GitHubProvider) FetchLatestVersionWithRepo(repo *git.Repo) (*version.Version, error) {
-	if repo == nil {
-		return nil, fmt.Errorf("github: nil repo")
-	}
-
-	tag, err := github.GetLatestTag(repo)
-	if err != nil {
-		return nil, fmt.Errorf("github: failed to get latest tag: %w", err)
-	}
-
-	normTag := version.Normalize(tag)
-	v, err := version.Parse(normTag)
-	if err != nil {
-		return nil, fmt.Errorf("github: failed to parse version %q: %w", normTag, err)
-	}
-
-	return v, nil
-}
 
 // IsPrerelease reports whether v is a pre-release version.
 // Delegates to version.Version.IsPrerelease().
@@ -612,11 +591,3 @@ func NewGitHubProvider(rl *ratelimit.RateLimiter) provider.UpstreamProvider {
 	}
 }
 
-// NewGitHubProviderWithClient creates a new GitHubProvider with a specific gh CLI client.
-// Useful for testing with a stub client.
-func NewGitHubProviderWithClient(rl *ratelimit.RateLimiter, client *github.Client) provider.UpstreamProvider {
-	return &GitHubProvider{
-		RateLimiter: rl,
-		Client:      client,
-	}
-}

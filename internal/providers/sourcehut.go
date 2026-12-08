@@ -263,9 +263,9 @@ func NewSourceHutProvider(rl *ratelimit.RateLimiter) provider.UpstreamProvider {
 	}
 }
 
-// NewSourceHutProviderWithClient creates a new SourceHutProvider with a specific HTTP client.
+// newSourceHutProviderWithClient creates a new SourceHutProvider with a specific HTTP client.
 // Useful for testing with httptest.Server.
-func NewSourceHutProviderWithClient(rl *ratelimit.RateLimiter, client *httpclient.Client) provider.UpstreamProvider {
+func newSourceHutProviderWithClient(rl *ratelimit.RateLimiter, client *httpclient.Client) provider.UpstreamProvider {
 	return &SourceHutProvider{
 		RateLimiter: rl,
 		Client:      client,

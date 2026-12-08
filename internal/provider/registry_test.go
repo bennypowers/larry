@@ -54,12 +54,9 @@ func TestProviderRegistry_NotFound(t *testing.T) {
 func TestProviderRegistry_Resolve_GitHub(t *testing.T) {
 	reg := NewProviderRegistryWithRateLimiter(ratelimit.NewRateLimiter())
 
-	// Register factory for GitHub
-	reg.RegisterFactory(remoteid.TypeGitHub, func(rl *ratelimit.RateLimiter) UpstreamProvider {
-		return &stubProvider{
-			t: remoteid.TypeGitHub,
-			md: ProviderMetadata{Name: "GitHub"},
-		}
+	reg.Register(&stubProvider{
+		t: remoteid.TypeGitHub,
+		md: ProviderMetadata{Name: "GitHub"},
 	})
 
 	resolved, err := reg.Resolve(remoteid.RemoteId{Type: remoteid.TypeGitHub})
@@ -78,11 +75,9 @@ func TestProviderRegistry_Resolve_GitHub(t *testing.T) {
 func TestProviderRegistry_Resolve_PyPI(t *testing.T) {
 	reg := NewProviderRegistryWithRateLimiter(ratelimit.NewRateLimiter())
 
-	reg.RegisterFactory(remoteid.TypePyPI, func(rl *ratelimit.RateLimiter) UpstreamProvider {
-		return &stubProvider{
-			t: remoteid.TypePyPI,
-			md: ProviderMetadata{Name: "PyPI"},
-		}
+	reg.Register(&stubProvider{
+		t: remoteid.TypePyPI,
+		md: ProviderMetadata{Name: "PyPI"},
 	})
 
 	resolved, err := reg.Resolve(remoteid.RemoteId{Type: remoteid.TypePyPI})
@@ -101,11 +96,9 @@ func TestProviderRegistry_Resolve_PyPI(t *testing.T) {
 func TestProviderRegistry_Resolve_NPM(t *testing.T) {
 	reg := NewProviderRegistryWithRateLimiter(ratelimit.NewRateLimiter())
 
-	reg.RegisterFactory(remoteid.TypeNPM, func(rl *ratelimit.RateLimiter) UpstreamProvider {
-		return &stubProvider{
-			t: remoteid.TypeNPM,
-			md: ProviderMetadata{Name: "NPM"},
-		}
+	reg.Register(&stubProvider{
+		t: remoteid.TypeNPM,
+		md: ProviderMetadata{Name: "NPM"},
 	})
 
 	resolved, err := reg.Resolve(remoteid.RemoteId{Type: remoteid.TypeNPM})
@@ -121,11 +114,9 @@ func TestProviderRegistry_Resolve_NPM(t *testing.T) {
 func TestProviderRegistry_Resolve_GitLab(t *testing.T) {
 	reg := NewProviderRegistryWithRateLimiter(ratelimit.NewRateLimiter())
 
-	reg.RegisterFactory(remoteid.TypeGitLab, func(rl *ratelimit.RateLimiter) UpstreamProvider {
-		return &stubProvider{
-			t: remoteid.TypeGitLab,
-			md: ProviderMetadata{Name: "GitLab"},
-		}
+	reg.Register(&stubProvider{
+		t: remoteid.TypeGitLab,
+		md: ProviderMetadata{Name: "GitLab"},
 	})
 
 	resolved, err := reg.Resolve(remoteid.RemoteId{Type: remoteid.TypeGitLab})
@@ -141,11 +132,9 @@ func TestProviderRegistry_Resolve_GitLab(t *testing.T) {
 func TestProviderRegistry_Resolve_Codeberg(t *testing.T) {
 	reg := NewProviderRegistryWithRateLimiter(ratelimit.NewRateLimiter())
 
-	reg.RegisterFactory(remoteid.TypeCodeberg, func(rl *ratelimit.RateLimiter) UpstreamProvider {
-		return &stubProvider{
-			t: remoteid.TypeCodeberg,
-			md: ProviderMetadata{Name: "Codeberg"},
-		}
+	reg.Register(&stubProvider{
+		t: remoteid.TypeCodeberg,
+		md: ProviderMetadata{Name: "Codeberg"},
 	})
 
 	resolved, err := reg.Resolve(remoteid.RemoteId{Type: remoteid.TypeCodeberg})
@@ -161,11 +150,9 @@ func TestProviderRegistry_Resolve_Codeberg(t *testing.T) {
 func TestProviderRegistry_Resolve_SourceHut(t *testing.T) {
 	reg := NewProviderRegistryWithRateLimiter(ratelimit.NewRateLimiter())
 
-	reg.RegisterFactory(remoteid.TypeSourceHut, func(rl *ratelimit.RateLimiter) UpstreamProvider {
-		return &stubProvider{
-			t: remoteid.TypeSourceHut,
-			md: ProviderMetadata{Name: "SourceHut"},
-		}
+	reg.Register(&stubProvider{
+		t: remoteid.TypeSourceHut,
+		md: ProviderMetadata{Name: "SourceHut"},
 	})
 
 	resolved, err := reg.Resolve(remoteid.RemoteId{Type: remoteid.TypeSourceHut})
@@ -191,15 +178,12 @@ func TestProviderRegistry_WithRateLimiter(t *testing.T) {
 	rl := ratelimit.NewRateLimiter()
 	reg := NewProviderRegistryWithRateLimiter(rl)
 
-	reg.RegisterFactory(remoteid.TypeGitHub, func(rl *ratelimit.RateLimiter) UpstreamProvider {
-		// Verify the rate limiter is passed to the factory
-		if rl == nil {
-			t.Fatal("RateLimiter should not be nil")
-		}
-		return &stubProvider{
-			t: remoteid.TypeGitHub,
-			md: ProviderMetadata{Name: "GitHub"},
-		}
+	if rl == nil {
+		t.Fatal("RateLimiter should not be nil")
+	}
+	reg.Register(&stubProvider{
+		t: remoteid.TypeGitHub,
+		md: ProviderMetadata{Name: "GitHub"},
 	})
 
 	resolved, err := reg.Resolve(remoteid.RemoteId{Type: remoteid.TypeGitHub})
@@ -209,40 +193,5 @@ func TestProviderRegistry_WithRateLimiter(t *testing.T) {
 
 	if resolved.Name() != "GitHub" {
 		t.Errorf("Name() = %q, want %q", resolved.Name(), "GitHub")
-	}
-}
-
-func TestProviderRegistry_ResolveFactory(t *testing.T) {
-	reg := NewProviderRegistry()
-
-	reg.RegisterFactory(remoteid.TypePyPI, func(rl *ratelimit.RateLimiter) UpstreamProvider {
-		return &stubProvider{
-			t: remoteid.TypePyPI,
-			md: ProviderMetadata{Name: "PyPI"},
-		}
-	})
-
-	factory, err := reg.ResolveFactory(remoteid.TypePyPI)
-	if err != nil {
-		t.Fatalf("ResolveFactory() error = %v", err)
-	}
-
-	if factory == nil {
-		t.Fatal("factory should not be nil")
-	}
-
-	// Verify factory creates provider correctly
-	p := factory(ratelimit.NewRateLimiter())
-	if p.Type() != remoteid.TypePyPI {
-		t.Errorf("factory provider type = %v, want %v", p.Type(), remoteid.TypePyPI)
-	}
-}
-
-func TestProviderRegistry_ResolveFactory_NotFound(t *testing.T) {
-	reg := NewProviderRegistry()
-
-	_, err := reg.ResolveFactory(remoteid.TypeGitHub)
-	if err == nil {
-		t.Error("ResolveFactory() should error for unregistered factory")
 	}
 }

@@ -1,13 +1,11 @@
 package upstream
 
 import (
-	"context"
 	"regexp"
 	"sort"
 	"strings"
 
 	"bennypowers.dev/larry/internal/atom"
-	"bennypowers.dev/larry/internal/provider"
 )
 
 // maxDepDepth is the maximum recursion depth for in-overlay dependency scanning.
@@ -95,37 +93,6 @@ type checkNode struct {
 	Ebuild     *atom.ParsedEbuild
 	Depth      int
 	Deprecated *DeprecatedInfo
-}
-
-// ScanDependencies returns a flat, pre-order slice of rows for every in-overlay
-// dependency of eb, recursively. The parent's own row is NOT included. Depth is set
-// on every row: the parent is parentDepth, its direct dependencies are parentDepth+1.
-// visited is shared across the whole walk and is mutated; a package already present
-// in it is skipped entirely (the script's CHECKED_PACKAGES).
-//
-// It uses the same discovery + resolution path as RunWithTargets, with one worker.
-func ScanDependencies(
-	overlayRoot string,
-	eb *atom.ParsedEbuild,
-	registry *provider.ProviderRegistry,
-	allowPrereleases bool,
-	cache *VersionCache,
-	parentDepth int,
-	visited map[string]bool,
-) []UpstreamResult {
-	resetIdentifyCache()
-	nodes := discoverDependencyNodes(overlayRoot, eb, parentDepth, visited)
-	results, _ := resolveNodes(context.Background(), overlayRoot, nodes, registry, allowPrereleases, cache, 1, nil)
-	return results
-}
-
-// discoverDependencyNodes walks DEPEND/RDEPEND in pre-order, appending one
-// node per in-overlay package and mutating visited. No provider work happens
-// here, so the graph is deterministic regardless of worker count.
-func discoverDependencyNodes(overlayRoot string, eb *atom.ParsedEbuild, parentDepth int, visited map[string]bool) []checkNode {
-	var nodes []checkNode
-	appendDependencyNodes(overlayRoot, eb, parentDepth, visited, &nodes)
-	return nodes
 }
 
 func appendDependencyNodes(overlayRoot string, eb *atom.ParsedEbuild, parentDepth int, visited map[string]bool, out *[]checkNode) {

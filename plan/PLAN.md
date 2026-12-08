@@ -85,8 +85,14 @@ deletions land.
       `strip_prefixes` config
 - [x] `47-PLAN-OUTPUT-PLUMBING.md` — `internal/test`, `internal/git`,
       `cmd/larry`: no bare `fmt.Print*`; writers via config structs
-- [ ] `48-PLAN-REPO-HYGIENE.md` — junk fixtures in `internal/bump`,
-      root-level test package, dead-export sweep (runs last)
+- [x] `48-PLAN-REPO-HYGIENE.md` — ✅ done: four junk fixtures `git rm`'d
+      (introduced by `b189996`), root `containerfile_test.go` moved into
+      `internal/test/` reading the shipped Containerfile via a relative path,
+      dead-export sweep executed (AST scan + manual verification): ~45 dead
+      exports deleted with their tests, 6 test seams unexported, two keeps
+      documented (`exit.Unwrap` stdlib contract, `github.StubRunner` external
+      test seam); README command table corrected (`larry manage`). See
+      `plan/48-PLAN-REPO-HYGIENE.md`.
 
 Plan 43 (github client) ✅ done: `internal/github` is now the one gh client. New exported
 `IsNotFound` (moved from `prepare.ghReleaseNotFound`); `EnsureRelease` only falls through

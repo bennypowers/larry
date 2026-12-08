@@ -11,7 +11,7 @@ CLI tool for managing a Gentoo overlay repository.
 
 | Command          | Description                                                  |
 | ---------------- | ------------------------------------------------------------ |
-| `larry`          | Interactive session: check, bump, prepare, test              |
+| `larry manage`   | Interactive session: check, bump, prepare, test              |
 | `larry upstream` | Check packages for upstream version updates                  |
 | `larry bump`     | Create a new versioned ebuild from the latest                |
 | `larry prepare`  | Download distfiles, generate deps tarballs, upload, manifest |
@@ -29,7 +29,7 @@ make install    # installs to $GOPATH/bin or /usr/local/bin
 
 ### Manage packages interactively
 
-`larry` starts a TUI to interactively manage your packages. `b` to bump, `?` for more keys.
+`larry manage` starts a TUI to interactively manage your packages. `b` to bump, `?` for more keys.
 
 ## More Documentation
 

@@ -706,16 +706,6 @@ func TestCompareFunc_TotalOrder(t *testing.T) {
 	}
 }
 
-// TestLess_SortsSlice — Less works with slices.SortFunc
-func TestLess_SortsSlice(t *testing.T) {
-	s := []string{"1.0_p1", "9999", "1.0", "1.0_rc1", "1.0-r1"}
-	slices.SortFunc(s, Less)
-	want := []string{"1.0_rc1", "1.0", "1.0-r1", "1.0_p1", "9999"}
-	if !slices.Equal(s, want) {
-		t.Errorf("Sorted = %v, want %v", s, want)
-	}
-}
-
 // TestCompare_RealWorldRegressions — vercmp block from the plan
 func TestCompare_RealWorldRegressions(t *testing.T) {
 	tests := []struct {

@@ -19,7 +19,7 @@ import (
 func TestPyPIProvider_NotFound(t *testing.T) {
 	// Test that a missing package name returns an error.
 	rl := ratelimit.NewRateLimiter()
-	prov := NewPyPIProviderWithClient(rl, httpclient.NewClient())
+	prov := newPyPIProviderWithClient(rl, httpclient.NewClient())
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{Name: ""}, false)
 	if err == nil {
 		t.Fatal("expected error for empty package name")
@@ -53,7 +53,7 @@ func TestPyPIProvider_FetchLatest(t *testing.T) {
 	client := httpclient.NewClientWithTransport(transport)
 
 	rl := ratelimit.NewRateLimiter()
-	prov := NewPyPIProviderWithClient(rl, client)
+	prov := newPyPIProviderWithClient(rl, client)
 
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{Name: "testpkg"}, false)
 	if err != nil {
@@ -81,7 +81,7 @@ func TestPyPIProvider_FetchLatest_Prerelease(t *testing.T) {
 	client := httpclient.NewClientWithTransport(transport)
 
 	rl := ratelimit.NewRateLimiter()
-	prov := NewPyPIProviderWithClient(rl, client)
+	prov := newPyPIProviderWithClient(rl, client)
 
 	// Without prerelease flag, should error (alpha IS a prerelease)
 	_, err := prov.FetchLatestVersion(remoteid.RemoteId{Name: "testpkg"}, false)
@@ -136,7 +136,7 @@ func TestPyPIProvider_FetchLatest_SdistFilter(t *testing.T) {
 	client := httpclient.NewClientWithTransport(transport)
 
 	rl := ratelimit.NewRateLimiter()
-	prov := NewPyPIProviderWithClient(rl, client)
+	prov := newPyPIProviderWithClient(rl, client)
 
 	// Should return latest version WITH sdist (1.5.0), not latest overall (2.0.0)
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{Name: "sdistpkg"}, false)
@@ -166,7 +166,7 @@ func TestNpmProvider_FetchLatest(t *testing.T) {
 	client := httpclient.NewClientWithTransport(transport)
 
 	rl := ratelimit.NewRateLimiter()
-	prov := NewNpmProviderWithClient(rl, client)
+	prov := newNpmProviderWithClient(rl, client)
 
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{Name: "testpkg"}, false)
 	if err != nil {
@@ -193,7 +193,7 @@ func TestNpmProvider_FetchLatest_Prerelease(t *testing.T) {
 	client := httpclient.NewClientWithTransport(transport)
 
 	rl := ratelimit.NewRateLimiter()
-	prov := NewNpmProviderWithClient(rl, client)
+	prov := newNpmProviderWithClient(rl, client)
 
 	// Without prerelease flag, should error (alpha IS a prerelease)
 	_, err := prov.FetchLatestVersion(remoteid.RemoteId{Name: "testpkg"}, false)
@@ -241,7 +241,7 @@ func TestGitLabProvider_FetchLatest(t *testing.T) {
 	client := httpclient.NewClientWithTransport(transport)
 
 	rl := ratelimit.NewRateLimiter()
-	prov := NewGitLabProviderWithClient(rl, client)
+	prov := newGitLabProviderWithClient(rl, client)
 
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
 		Host: "gitlab.example.com",
@@ -277,7 +277,7 @@ func TestGitLabProvider_RateLimited(t *testing.T) {
 	client := httpclient.NewClientWithTransport(transport)
 
 	rl := ratelimit.NewRateLimiter()
-	prov := NewGitLabProviderWithClient(rl, client)
+	prov := newGitLabProviderWithClient(rl, client)
 
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
 		Host: "gitlab.example.com",
@@ -325,7 +325,7 @@ func TestCodebergProvider_FetchLatest(t *testing.T) {
 	client := httpclient.NewClientWithTransport(transport)
 
 	rl := ratelimit.NewRateLimiter()
-	prov := NewCodebergProviderWithClient(rl, client)
+	prov := newCodebergProviderWithClient(rl, client)
 
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
 		Owner: "testowner",
@@ -366,7 +366,7 @@ func TestCodebergProvider_FetchLatest_TagFallback(t *testing.T) {
 
 	client := httpclient.NewClientWithTransport(&codebergReplacingTransport{srv: srv})
 	rl := ratelimit.NewRateLimiter()
-	prov := NewCodebergProviderWithClient(rl, client)
+	prov := newCodebergProviderWithClient(rl, client)
 
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
 		Owner: "testowner",
@@ -403,7 +403,7 @@ func TestCodebergProvider_FetchLatest_TagFallback_AllowPrereleases(t *testing.T)
 
 	client := httpclient.NewClientWithTransport(&codebergReplacingTransport{srv: srv})
 	rl := ratelimit.NewRateLimiter()
-	prov := NewCodebergProviderWithClient(rl, client)
+	prov := newCodebergProviderWithClient(rl, client)
 
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
 		Owner: "testowner",
@@ -445,7 +445,7 @@ func TestCodebergProvider_FetchLatest_TagFallback_Pagination(t *testing.T) {
 
 	client := httpclient.NewClientWithTransport(&codebergReplacingTransport{srv: srv})
 	rl := ratelimit.NewRateLimiter()
-	prov := NewCodebergProviderWithClient(rl, client)
+	prov := newCodebergProviderWithClient(rl, client)
 
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
 		Owner: "testowner",
@@ -480,7 +480,7 @@ func TestCodebergProvider_FetchLatest_EmptyReleasesTagFallback(t *testing.T) {
 
 	client := httpclient.NewClientWithTransport(&codebergReplacingTransport{srv: srv})
 	rl := ratelimit.NewRateLimiter()
-	prov := NewCodebergProviderWithClient(rl, client)
+	prov := newCodebergProviderWithClient(rl, client)
 
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
 		Owner: "testowner",
@@ -503,7 +503,7 @@ func TestCodebergProvider_FetchLatest_RepoNotFound(t *testing.T) {
 
 	client := httpclient.NewClientWithTransport(&codebergReplacingTransport{srv: srv})
 	rl := ratelimit.NewRateLimiter()
-	prov := NewCodebergProviderWithClient(rl, client)
+	prov := newCodebergProviderWithClient(rl, client)
 
 	_, err := prov.FetchLatestVersion(remoteid.RemoteId{
 		Owner: "testowner",
@@ -551,7 +551,7 @@ func TestSourceHutProvider_FetchLatest(t *testing.T) {
 	client := httpclient.NewClientWithTransport(transport)
 
 	rl := ratelimit.NewRateLimiter()
-	prov := NewSourceHutProviderWithClient(rl, client)
+	prov := newSourceHutProviderWithClient(rl, client)
 
 	v, err := prov.FetchLatestVersion(remoteid.RemoteId{
 		Host: "git.sr.ht",
@@ -701,7 +701,7 @@ func TestSourceHutHTMLFallback(t *testing.T) {
 	})
 
 	rl := ratelimit.NewRateLimiter()
-	prov := NewSourceHutProviderWithClient(rl, client)
+	prov := newSourceHutProviderWithClient(rl, client)
 
 	rid := remoteid.RemoteId{
 		Type: remoteid.TypeSourceHut,
@@ -752,7 +752,7 @@ func TestPyPIProvider_DevReleases(t *testing.T) {
 			defer srv.Close()
 
 			client := httpclient.NewClientWithTransport(&pypiReplacingTransport{srv: srv})
-			prov := NewPyPIProviderWithClient(ratelimit.NewRateLimiter(), client)
+			prov := newPyPIProviderWithClient(ratelimit.NewRateLimiter(), client)
 
 			v, err := prov.FetchLatestVersion(remoteid.RemoteId{Name: "testpkg"}, false)
 			if err != nil {

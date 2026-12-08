@@ -73,21 +73,7 @@ func TestLoadDeprecatedPackages(t *testing.T) {
 				if gotInfo != wantInfo {
 					t.Errorf("result[%q] = %+v, want %+v", atom, gotInfo, wantInfo)
 				}
-				if !gotInfo.IsDeprecated() {
-					t.Errorf("IsDeprecated() = false for %+v, want true", gotInfo)
-				}
 			}
 		})
-	}
-}
-
-func TestDeprecatedInfo_IsDeprecated(t *testing.T) {
-	// Nil and empty infos are not deprecated.
-	var nilInfo *DeprecatedInfo
-	if nilInfo.IsDeprecated() {
-		t.Error("nil DeprecatedInfo.IsDeprecated() = true, want false")
-	}
-	if (&DeprecatedInfo{}).IsDeprecated() {
-		t.Error("empty DeprecatedInfo.IsDeprecated() = true, want false")
 	}
 }

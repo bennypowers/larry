@@ -111,22 +111,28 @@ Ebuild types determine which prepare pipeline runs when a package is prepared.
 
 ### Step 1: Add Type Detection
 
-In `internal/ebuild/detect.go`:
+In `internal/ebuild/detect.go`, add the rule to `detectFromRaw` — the one
+and only detection algorithm (first match wins). Order: npm → cargo → go →
+vendored → generic.
 
 ```go
-func DetectType(info *EbuildInfo) Type {
-	for _, inherit := range info.Inherit {
-		switch inherit {
-		case "cargo":
-			return TypeCargo
-		// Add new type
-		case "mytype":
-			return TypeMyType
-		}
+func detectFromRaw(raw string) PackageType {
+	// 1. npm: mirror scheme or direct registry URL
+	if strings.Contains(raw, "mirror://npm/") || strings.Contains(raw, "registry.npmjs.org/") {
+		return TypeNPM
 	}
+	// 2. cargo: literal CRATES= block or cargo eclass
+	// …
+	// Add new type before the generic fallback:
+	if strings.Contains(raw, "mytype://") {
+		return TypeMyType
+	}
+	// 5. generic
 	return TypeGeneric
 }
 ```
+
+Also add the new type to `validPackageTypes` so `--type` accepts it.
 
 ### Step 2: Implement the Pipeline
 

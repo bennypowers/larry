@@ -4,8 +4,6 @@ import (
 	"context"
 	"sync"
 	"time"
-
-	"bennypowers.dev/larry/internal/remoteid"
 )
 
 // Config holds rate limiter configuration.
@@ -26,41 +24,6 @@ func DefaultConfig() *Config {
 	}
 }
 
-// ProviderDelays returns a copy of the per-provider default delay map.
-// Each provider type has its own recommended per-host delay based on
-// the upstream API's rate limiting characteristics.
-func ProviderDelays() map[remoteid.RemoteIdType]time.Duration {
-	return map[remoteid.RemoteIdType]time.Duration{
-		remoteid.TypePyPI:      100 * time.Millisecond,  // pypi.org rate limits
-		remoteid.TypeNPM:       100 * time.Millisecond,  // registry.npmjs.org
-		remoteid.TypeGitLab:    200 * time.Millisecond,  // gitlab.com API
-		remoteid.TypeCodeberg:  200 * time.Millisecond,  // codeberg.org API
-		remoteid.TypeSourceHut: 200 * time.Millisecond,  // sr.ht
-		remoteid.TypeGitHub:    0,                       // gh CLI handles its own rate limiting
-	}
-}
-
-// PerProviderDelay returns the recommended per-host delay for a provider type.
-// Returns 0 for GitHub (uses gh CLI), 100ms for PyPI/NPM, 200ms for GitLab/Codeberg/SourceHut.
-// Falls back to 100ms for unknown types.
-func PerProviderDelay(rtype remoteid.RemoteIdType) time.Duration {
-	delays := ProviderDelays()
-	if delay, ok := delays[rtype]; ok {
-		return delay
-	}
-	return 100 * time.Millisecond // fallback: same as PyPI/NPM
-}
-
-// ConfigForProvider returns a Config with per-provider defaults applied.
-// The PerHostDelay is set to the provider-specific default, and GlobalConcurrency
-// defaults to 8.
-func ConfigForProvider(rtype remoteid.RemoteIdType) *Config {
-	return &Config{
-		PerHostDelay:      PerProviderDelay(rtype),
-		GlobalConcurrency: 8,
-	}
-}
-
 // RateLimiter enforces per-host and global rate limits.
 type RateLimiter struct {
 	mu       sync.Mutex
@@ -72,12 +35,6 @@ type RateLimiter struct {
 // NewRateLimiter creates a new RateLimiter with default config.
 func NewRateLimiter() *RateLimiter {
 	return NewRateLimiterWithConfig(DefaultConfig())
-}
-
-// NewRateLimiterForProvider creates a RateLimiter optimized for a specific provider type.
-// Uses per-provider default delay (e.g., 200ms for GitLab, 100ms for PyPI, 0 for GitHub).
-func NewRateLimiterForProvider(rtype remoteid.RemoteIdType) *RateLimiter {
-	return NewRateLimiterWithConfig(ConfigForProvider(rtype))
 }
 
 // NewRateLimiterWithConfig creates a new RateLimiter with the given config.
@@ -92,20 +49,6 @@ func NewRateLimiterWithConfig(cfg *Config) *RateLimiter {
 		perHost: make(map[string]*time.Ticker),
 		sem:     make(chan struct{}, cfg.GlobalConcurrency),
 		config:  cfg,
-	}
-}
-
-// AllowPerHost checks if a per-host delay has elapsed.
-// This does NOT acquire the global concurrency semaphore.
-// Callers should use Do() which handles both.
-func (r *RateLimiter) AllowPerHost(ctx context.Context, host string) error {
-	ticker := r.getPerHostTicker(host)
-	select {
-	case <-ticker.C:
-		return nil
-	case <-ctx.Done():
-		ticker.Stop()
-		return ctx.Err()
 	}
 }
 
@@ -172,27 +115,6 @@ func (r *RateLimiter) Do(ctx context.Context, host string, fn func() error) erro
 	}
 }
 
-// DoNonBlocking checks if the request can proceed without blocking.
-// Returns true if both per-host and global limits are satisfied.
-func (r *RateLimiter) DoNonBlocking(host string, fn func() error) (bool, error) {
-	// Try to acquire global concurrency slot without blocking
-	select {
-	case r.sem <- struct{}{}:
-		defer func() { <-r.sem }()
-	default:
-		return false, nil
-	}
-
-	// Try per-host delay without blocking
-	ticker := r.getPerHostTicker(host)
-	select {
-	case <-ticker.C:
-		return true, fn()
-	default:
-		return false, nil
-	}
-}
-
 func (r *RateLimiter) getPerHostTicker(host string) *time.Ticker {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -202,13 +124,4 @@ func (r *RateLimiter) getPerHostTicker(host string) *time.Ticker {
 		r.perHost[host] = ticker
 	}
 	return ticker
-}
-
-// StopAll stops all per-host tickers. Call when done.
-func (r *RateLimiter) StopAll() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, ticker := range r.perHost {
-		ticker.Stop()
-	}
 }

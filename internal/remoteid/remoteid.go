@@ -1,7 +1,6 @@
 package remoteid
 
 import (
-	"encoding/xml"
 	"fmt"
 	"strings"
 )
@@ -58,27 +57,6 @@ func (r *RemoteId) String() string {
 // IsZero reports whether r is a nil or empty RemoteId.
 func (r *RemoteId) IsZero() bool {
 	return r == nil || r.Type == "" || (r.Type == TypeUnknown)
-}
-
-// ParseRemoteId parses an XML <remote-id> element into a RemoteId.
-//
-// Formats:
-//   <remote-id type="github">owner/repo</remote-id>
-//   <remote-id type="pypi">package-name</remote-id>
-//   <remote-id type="npm">package-name</remote-id>
-//   <remote-id type="gitlab">gitlab.com:group/project</remote-id>
-//   <remote-id type="codeberg">owner/repo</remote-id>
-//   <remote-id type="sourcehut">git.sr.ht/~user/project</remote-id>
-func ParseRemoteId(xmlContent []byte) (*RemoteId, error) {
-	var raw struct {
-		XMLName xml.Name `xml:"remote-id"`
-		Type    string   `xml:"type,attr"`
-		Content string   `xml:",chardata"`
-	}
-	if err := xml.Unmarshal(xmlContent, &raw); err != nil {
-		return nil, fmt.Errorf("parsing remote-id: %w", err)
-	}
-	return ParseRemoteIdFromStrings(raw.Type, raw.Content)
 }
 
 // ParseRemoteIdFromStrings creates a RemoteId from type and content strings.

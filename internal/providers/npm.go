@@ -111,9 +111,9 @@ func NewNpmProvider(rl *ratelimit.RateLimiter) provider.UpstreamProvider {
 	}
 }
 
-// NewNpmProviderWithClient creates a new NpmProvider with a specific HTTP client.
+// newNpmProviderWithClient creates a new NpmProvider with a specific HTTP client.
 // Useful for testing with httptest.Server.
-func NewNpmProviderWithClient(rl *ratelimit.RateLimiter, client *httpclient.Client) provider.UpstreamProvider {
+func newNpmProviderWithClient(rl *ratelimit.RateLimiter, client *httpclient.Client) provider.UpstreamProvider {
 	return &NpmProvider{
 		RateLimiter: rl,
 		Client:      client,

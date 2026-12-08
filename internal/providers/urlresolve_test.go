@@ -160,72 +160,11 @@ func TestResolveProviderFromURL_DistinctProviders(t *testing.T) {
 
 // ---- TestResolveRemoteIdFromURL_GitHub ----
 
-func TestResolveRemoteIdFromURL_GitHub(t *testing.T) {
-	rid, err := ResolveRemoteIdFromURL("https://github.com/golang/go")
-	if err != nil {
-		t.Fatalf("ResolveRemoteIdFromURL error = %v", err)
-	}
-	if rid == nil {
-		t.Fatal("ResolveRemoteIdFromURL returned nil")
-	}
-	if rid.Type != remoteid.TypeGitHub {
-		t.Errorf("Type = %v, want %v", rid.Type, remoteid.TypeGitHub)
-	}
-	if rid.Owner != "golang" {
-		t.Errorf("Owner = %q, want %q", rid.Owner, "golang")
-	}
-	if rid.Repo != "go" {
-		t.Errorf("Repo = %q, want %q", rid.Repo, "go")
-	}
-}
-
 // ---- TestResolveRemoteIdFromURL_PyPI ----
-
-func TestResolveRemoteIdFromURL_PyPI(t *testing.T) {
-	rid, err := ResolveRemoteIdFromURL("https://pypi.org/project/requests")
-	if err != nil {
-		t.Fatalf("ResolveRemoteIdFromURL error = %v", err)
-	}
-	if rid == nil {
-		t.Fatal("ResolveRemoteIdFromURL returned nil")
-	}
-	if rid.Type != remoteid.TypePyPI {
-		t.Errorf("Type = %v, want %v", rid.Type, remoteid.TypePyPI)
-	}
-	if rid.Name != "requests" {
-		t.Errorf("Name = %q, want %q", rid.Name, "requests")
-	}
-}
 
 // ---- TestResolveRemoteIdFromURL_NPM ----
 
-func TestResolveRemoteIdFromURL_NPM(t *testing.T) {
-	rid, err := ResolveRemoteIdFromURL("https://npmjs.com/package/lodash")
-	if err != nil {
-		t.Fatalf("ResolveRemoteIdFromURL error = %v", err)
-	}
-	if rid == nil {
-		t.Fatal("ResolveRemoteIdFromURL returned nil")
-	}
-	if rid.Type != remoteid.TypeNPM {
-		t.Errorf("Type = %v, want %v", rid.Type, remoteid.TypeNPM)
-	}
-	if rid.Name != "lodash" {
-		t.Errorf("Name = %q, want %q", rid.Name, "lodash")
-	}
-}
-
 // ---- TestResolveRemoteIdFromURL_Unknown ----
-
-func TestResolveRemoteIdFromURL_Unknown(t *testing.T) {
-	rid, err := ResolveRemoteIdFromURL("https://example.com/something")
-	if err != nil {
-		t.Fatalf("ResolveRemoteIdFromURL error = %v", err)
-	}
-	if rid != nil {
-		t.Errorf("expected nil for unknown URL, got %+v", rid)
-	}
-}
 
 // ---- TestResolveProviderFromURL_NPM_Scoped ----
 
@@ -283,113 +222,8 @@ func TestResolveProviderFromURL_GitHub_Clone(t *testing.T) {
 
 // ---- TestResolveRemoteIdFromURL_GitLab_Group ----
 
-func TestResolveRemoteIdFromURL_GitLab_Group(t *testing.T) {
-	tests := []struct {
-		url  string
-		host string
-		path string
-	}{
-		{"https://gitlab.com/g1/g2/project", "gitlab.com", "g1/g2/project"},
-		{"https://gitlab.com/group/subgroup/subsubgroup/project", "gitlab.com", "group/subgroup/subsubgroup/project"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.url, func(t *testing.T) {
-			rid, err := ResolveRemoteIdFromURL(tt.url)
-			if err != nil {
-				t.Fatalf("ResolveRemoteIdFromURL error = %v", err)
-			}
-			if rid == nil {
-				t.Fatal("ResolveRemoteIdFromURL returned nil")
-			}
-			if rid.Type != remoteid.TypeGitLab {
-				t.Errorf("Type = %v, want %v", rid.Type, remoteid.TypeGitLab)
-			}
-			if rid.Host != tt.host {
-				t.Errorf("Host = %q, want %q", rid.Host, tt.host)
-			}
-			if rid.Path != tt.path {
-				t.Errorf("Path = %q, want %q", rid.Path, tt.path)
-			}
-		})
-	}
-}
-
 // ---- TestResolveRemoteIdFromURL_NPM_Scoped ----
-
-func TestResolveRemoteIdFromURL_NPM_Scoped(t *testing.T) {
-	tests := []struct {
-		url    string
-		name   string
-	}{
-		{"https://registry.npmjs.org/@angular/core", "@angular/core"},
-		{"https://npmjs.com/package/@types/node", "@types/node"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.url, func(t *testing.T) {
-			rid, err := ResolveRemoteIdFromURL(tt.url)
-			if err != nil {
-				t.Fatalf("ResolveRemoteIdFromURL error = %v", err)
-			}
-			if rid == nil {
-				t.Fatal("ResolveRemoteIdFromURL returned nil")
-			}
-			if rid.Type != remoteid.TypeNPM {
-				t.Errorf("Type = %v, want %v", rid.Type, remoteid.TypeNPM)
-			}
-			if rid.Name != tt.name {
-				t.Errorf("Name = %q, want %q", rid.Name, tt.name)
-			}
-		})
-	}
-}
 
 // ---- TestResolveRemoteIdFromURL_PyPI_Simple ----
 
-func TestResolveRemoteIdFromURL_PyPI_Simple(t *testing.T) {
-	tests := []struct {
-		url  string
-		name string
-	}{
-		{"https://pypi.org/simple/requests/", "requests"},
-		{"https://pypi.org/simple/requests", "requests"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.url, func(t *testing.T) {
-			rid, err := ResolveRemoteIdFromURL(tt.url)
-			if err != nil {
-				t.Fatalf("ResolveRemoteIdFromURL error = %v", err)
-			}
-			if rid == nil {
-				t.Fatal("ResolveRemoteIdFromURL returned nil")
-			}
-			if rid.Type != remoteid.TypePyPI {
-				t.Errorf("Type = %v, want %v", rid.Type, remoteid.TypePyPI)
-			}
-			if rid.Name != tt.name {
-				t.Errorf("Name = %q, want %q", rid.Name, tt.name)
-			}
-		})
-	}
-}
-
 // ---- TestProviderTypes ----
-
-func TestProviderTypes(t *testing.T) {
-	types := ProviderTypes()
-	expected := []remoteid.RemoteIdType{
-		remoteid.TypeGitHub,
-		remoteid.TypePyPI,
-		remoteid.TypeNPM,
-		remoteid.TypeGitLab,
-		remoteid.TypeCodeberg,
-		remoteid.TypeSourceHut,
-	}
-	if len(types) != len(expected) {
-		t.Fatalf("len(ProviderTypes()) = %d, want %d", len(types), len(expected))
-	}
-	for i, want := range expected {
-		if types[i] != want {
-			t.Errorf("ProviderTypes()[%d] = %v, want %v", i, types[i], want)
-		}
-	}
-}

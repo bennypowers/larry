@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"bennypowers.dev/larry/internal/larryconfig"
-	"bennypowers.dev/larry/internal/ratelimit"
 	"bennypowers.dev/larry/internal/remoteid"
 	"bennypowers.dev/larry/internal/version"
 )
@@ -29,9 +28,6 @@ type UpstreamProvider interface {
 	// IsPrerelease reports whether v is a pre-release version
 	IsPrerelease(v *version.Version) bool
 }
-
-// Factory creates a new provider instance with the given rate limiter.
-type Factory func(rl *ratelimit.RateLimiter) UpstreamProvider
 
 // Resolution is a provider's answer when it may have found a dated tag rather
 // than a release version. It replaces the script's "exit code 2" signal.

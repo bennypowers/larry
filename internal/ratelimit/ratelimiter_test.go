@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,7 +16,6 @@ func TestRateLimiter_PerHost(t *testing.T) {
 		GlobalConcurrency: 100,
 	}
 	rl := NewRateLimiterWithConfig(cfg)
-	defer rl.StopAll()
 
 	var count int64
 	host := "example.com"
@@ -48,7 +46,6 @@ func TestRateLimiter_GlobalSemaphore(t *testing.T) {
 		GlobalConcurrency: 3,
 	}
 	rl := NewRateLimiterWithConfig(cfg)
-	defer rl.StopAll()
 
 	var concurrent int64
 	var maxConcurrent int64
@@ -84,7 +81,6 @@ func TestRateLimiter_ResetOnWindow(t *testing.T) {
 		GlobalConcurrency: 100,
 	}
 	rl := NewRateLimiterWithConfig(cfg)
-	defer rl.StopAll()
 
 	host := "example.com"
 
@@ -110,7 +106,6 @@ func TestRateLimiter_DifferentHosts(t *testing.T) {
 		GlobalConcurrency: 100,
 	}
 	rl := NewRateLimiterWithConfig(cfg)
-	defer rl.StopAll()
 
 	var count int64
 	hosts := []string{"host1.com", "host2.com", "host3.com", "host4.com", "host5.com"}
@@ -141,7 +136,6 @@ func TestRateLimiter_ContextCancellation(t *testing.T) {
 		GlobalConcurrency: 100,
 	}
 	rl := NewRateLimiterWithConfig(cfg)
-	defer rl.StopAll()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -306,7 +300,6 @@ func TestRateLimiter_Do(t *testing.T) {
 		GlobalConcurrency: 100,
 	}
 	rl := NewRateLimiterWithConfig(cfg)
-	defer rl.StopAll()
 
 	called := false
 	err := rl.Do(context.Background(), "example.com", func() error {
@@ -327,7 +320,6 @@ func TestRateLimiter_DoError(t *testing.T) {
 		GlobalConcurrency: 100,
 	}
 	rl := NewRateLimiterWithConfig(cfg)
-	defer rl.StopAll()
 
 	wantErr := fmt.Errorf("operation failed")
 	err := rl.Do(context.Background(), "example.com", func() error {
@@ -344,7 +336,6 @@ func TestRateLimiter_DoConcurrencyLimit(t *testing.T) {
 		GlobalConcurrency: 2,
 	}
 	rl := NewRateLimiterWithConfig(cfg)
-	defer rl.StopAll()
 
 	var concurrent int64
 	var maxConcurrent int64
@@ -370,38 +361,5 @@ func TestRateLimiter_DoConcurrencyLimit(t *testing.T) {
 
 	if got := atomic.LoadInt64(&maxConcurrent); got > 2 {
 		t.Errorf("max concurrent = %d, expected <= 2", got)
-	}
-}
-
-func TestHTTPClient_ParseRateHeaders(t *testing.T) {
-	var receivedHeaders http.Header
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-RateLimit-Remaining", "42")
-		w.Header().Set("X-RateLimit-Reset", "1700000000")
-		w.Header().Set("X-RateLimit-Limit", "100")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	}))
-	defer server.Close()
-
-	resp, err := http.Get(server.URL)
-	if err != nil {
-		t.Fatalf("Get error: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	receivedHeaders = resp.Header
-
-	remaining := receivedHeaders.Get("X-RateLimit-Remaining")
-	if remaining != "42" {
-		t.Errorf("X-RateLimit-Remaining = %q, want %q", remaining, "42")
-	}
-	reset := receivedHeaders.Get("X-RateLimit-Reset")
-	if reset != "1700000000" {
-		t.Errorf("X-RateLimit-Reset = %q, want %q", reset, "1700000000")
-	}
-	limit := receivedHeaders.Get("X-RateLimit-Limit")
-	if limit != "100" {
-		t.Errorf("X-RateLimit-Limit = %q, want %q", limit, "100")
 	}
 }

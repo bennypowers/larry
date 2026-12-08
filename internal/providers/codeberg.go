@@ -232,9 +232,9 @@ func NewCodebergProvider(rl *ratelimit.RateLimiter) provider.UpstreamProvider {
 	}
 }
 
-// NewCodebergProviderWithClient creates a new CodebergProvider with a specific HTTP client.
+// newCodebergProviderWithClient creates a new CodebergProvider with a specific HTTP client.
 // Useful for testing with httptest.Server.
-func NewCodebergProviderWithClient(rl *ratelimit.RateLimiter, client *httpclient.Client) provider.UpstreamProvider {
+func newCodebergProviderWithClient(rl *ratelimit.RateLimiter, client *httpclient.Client) provider.UpstreamProvider {
 	return &CodebergProvider{
 		RateLimiter: rl,
 		Client:      client,

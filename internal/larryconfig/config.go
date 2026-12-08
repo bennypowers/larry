@@ -100,19 +100,6 @@ func PrepareScriptPath(pkgDir string) string {
 	return filepath.Join(PackageDir(pkgDir), PrepareScript)
 }
 
-// HasConfig checks whether a .larry/config.yaml exists for the given
-// package directory.
-func HasConfig(pkgDir string) (bool, error) {
-	_, err := os.Stat(ConfigPath(pkgDir))
-	if err == nil {
-		return true, nil
-	}
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	return false, fmt.Errorf("stat config: %w", err)
-}
-
 // LoadConfig reads .larry/config.yaml from the given package directory.
 // Returns an empty Config (no error) if the file does not exist.
 func LoadConfig(pkgDir string) (*Config, error) {
@@ -160,12 +147,6 @@ func ResolvePrepareScript(pkgDir string, cfg *Config) string {
 		return filepath.Join(pkgDir, script)
 	}
 	return script
-}
-
-// ReadPrepareScript reads and returns the contents of the custom prepare
-// script.  Use HasPrepareScript first to check existence.
-func ReadPrepareScript(pkgDir string) ([]byte, error) {
-	return os.ReadFile(PrepareScriptPath(pkgDir))
 }
 
 // ExtractCaptures extracts named capture groups from s using re.

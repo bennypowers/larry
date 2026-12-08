@@ -172,9 +172,9 @@ func NewPyPIProvider(rl *ratelimit.RateLimiter) provider.UpstreamProvider {
 	}
 }
 
-// NewPyPIProviderWithClient creates a new PyPIProvider with a specific HTTP client.
+// newPyPIProviderWithClient creates a new PyPIProvider with a specific HTTP client.
 // Useful for testing with httptest.Server.
-func NewPyPIProviderWithClient(rl *ratelimit.RateLimiter, client *httpclient.Client) provider.UpstreamProvider {
+func newPyPIProviderWithClient(rl *ratelimit.RateLimiter, client *httpclient.Client) provider.UpstreamProvider {
 	return &PyPIProvider{
 		RateLimiter: rl,
 		Client:      client,

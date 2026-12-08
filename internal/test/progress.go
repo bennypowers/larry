@@ -17,9 +17,10 @@ const (
 // StepState is the state of one checklist entry.
 type StepState int
 
+// StepRunning starts at 1 so the zero value stays "unset" — no producer
+// emits a step event without an explicit state.
 const (
-	StepPending StepState = iota
-	StepRunning
+	StepRunning StepState = iota + 1
 	StepDone
 	StepFailed
 )

@@ -130,13 +130,6 @@ func (l *Logger) emit(w io.Writer, prefix, format string, args []any, colorize f
 	_, _ = fmt.Fprintf(w, "%s%s\n", prefix, msg)
 }
 
-// Info alias helpers kept for call-site compatibility.
-
-// Infof writes an informational message.
-func (l *Logger) Infof(format string, args ...any) {
-	l.Info(format, args...)
-}
-
 // Debugf writes a formatted debug message.
 func (l *Logger) Debugf(format string, args ...any) {
 	l.Debug(format, args...)

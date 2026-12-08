@@ -26,22 +26,13 @@ func buildInfo(raw string) *EbuildInfo {
 	}
 }
 
-// runDetect runs both DetectType (via a temp file) and DetectTypeFromInfo
-// on the same raw content and returns the pair of results.
+// runDetect runs the detection algorithm through the two entry points that
+// survive the dead-export sweep: detectFromRaw directly (what the old
+// path-based DetectType wrapper delegated to) and DetectTypeFromInfo.
 func runDetect(t *testing.T, raw string) (fromPath, fromInfo PackageType) {
 	t.Helper()
 
-	// Write to a temp file for DetectType.
-	dir := t.TempDir()
-	p := filepath.Join(dir, "test-ebuild")
-	if err := os.WriteFile(p, []byte(raw), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	pathType, err := DetectType(p)
-	if err != nil {
-		t.Fatalf("DetectType: %v", err)
-	}
+	pathType := detectFromRaw(raw)
 
 	infoType, err := DetectTypeFromInfo(buildInfo(raw))
 	if err != nil {
@@ -199,16 +190,8 @@ func TestDetectType_AgreesWithInfoVariant(t *testing.T) {
 // --- Force tests ---
 
 func TestDetectType_ForceWins(t *testing.T) {
-	// Force overrides detection for both entry points.
+	// Force overrides detection on the FromInfo entry point.
 	raw := fixture(t, "generic.ebuild")
-
-	forceType, err := DetectTypeForce("", TypeNPM)
-	if err != nil {
-		t.Fatalf("DetectTypeForce: %v", err)
-	}
-	if forceType != TypeNPM {
-		t.Errorf("DetectTypeForce(generic, NPM) = %q, want %q", forceType, TypeNPM)
-	}
 
 	forceInfoType, err := DetectTypeFromInfoForce(buildInfo(raw), TypeNPM)
 	if err != nil {
@@ -224,12 +207,6 @@ func TestDetectType_ForceWins(t *testing.T) {
 
 func TestDetectType_NilInfo(t *testing.T) {
 	// info == nil → TypeGeneric, nil.
-	t.Run("path", func(t *testing.T) {
-		_, err := DetectType("/nonexistent/path.ebuild")
-		if err == nil {
-			t.Error("DetectType on nonexistent file should error")
-		}
-	})
 	t.Run("info", func(t *testing.T) {
 		got, err := DetectTypeFromInfo(nil)
 		if err != nil {

@@ -1376,15 +1376,6 @@ func isActionErrorLine(line string) bool {
 		strings.HasPrefix(lower, "error:")
 }
 
-// ActionLines returns output captured from the last action.
-func (m *UpstreamModel) ActionLines() []string { return m.actionLines }
-
-// ActionSteps returns the checklist from the last action.
-func (m *UpstreamModel) ActionSteps() []actionStep { return m.actionSteps }
-
-// ActionErr returns the last action's error, if any.
-func (m *UpstreamModel) ActionErr() error { return m.actionErr }
-
 func (m *UpstreamModel) applyFilter() {
 	byPkg := make(map[string]upstream.UpstreamResult, len(m.results))
 	for _, r := range m.results {
@@ -2350,9 +2341,6 @@ func (m *UpstreamModel) footer() string {
 // SetSuspend wires the input-pause hook into the model so the commit message
 // dialog can hand the terminal to $EDITOR. Must be called before Run.
 func (m *UpstreamModel) SetSuspend(f func(func()) error) { m.suspend = f }
-
-// SelectionCount is how many rows are in the multi-select.
-func (m *UpstreamModel) SelectionCount() int { return len(m.selection) }
 
 // SelectedPackages returns the multi-select in table order.
 func (m *UpstreamModel) SelectedPackages() []string {

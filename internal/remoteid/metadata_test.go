@@ -74,42 +74,6 @@ func TestParseMetadataFile_NotFound(t *testing.T) {
 	}
 }
 
-func TestFindUpstreamURL(t *testing.T) {
-	m := &Metadata{
-		Longdesc: `This is a test package.
-
-Homepage: https://example.com
-See also: http://test.org`,
-	}
-
-	url := m.FindUpstreamURL()
-	if url != "https://example.com" {
-		t.Errorf("FindUpstreamURL() = %q, want %q", url, "https://example.com")
-	}
-}
-
-func TestFindUpstreamURL_NoURL(t *testing.T) {
-	m := &Metadata{
-		Longdesc: "No URL in this description",
-	}
-
-	url := m.FindUpstreamURL()
-	if url != "" {
-		t.Errorf("FindUpstreamURL() = %q, want empty", url)
-	}
-}
-
-func TestFindUpstreamURL_Empty(t *testing.T) {
-	m := &Metadata{}
-
-	url := m.FindUpstreamURL()
-	if url != "" {
-		t.Errorf("FindUpstreamURL() = %q, want empty", url)
-	}
-}
-
-// ---- TestMetadataXML_Parse: full metadata.xml ----
-
 func TestMetadataXML_Parse(t *testing.T) {
 	xmlContent := []byte(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE pkgmetadata SYSTEM "http://www.gentoo.org/dtd/metadata.dtd">
@@ -149,8 +113,8 @@ func TestMetadataXML_Parse(t *testing.T) {
 		t.Errorf("Remote[1] = %+v, want pypi:requests", m.Remotes[1])
 	}
 
-	if !m.HasRemoteIds() {
-		t.Error("HasRemoteIds() should be true")
+	if len(m.Remotes) == 0 {
+		t.Error("Remotes should not be empty")
 	}
 }
 
@@ -227,11 +191,8 @@ func TestMetadataXML_Absent(t *testing.T) {
 		t.Fatalf("ParseMetadata() error = %v", err)
 	}
 
-	if m.HasRemoteIds() {
-		t.Error("HasRemoteIds() should be false when no <remote-id> tags")
-	}
 	if len(m.Remotes) != 0 {
-		t.Errorf("Remotes should be empty, got %d", len(m.Remotes))
+		t.Errorf("Remotes should be empty when no <remote-id> tags, got %d", len(m.Remotes))
 	}
 }
 

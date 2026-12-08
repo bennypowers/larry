@@ -59,13 +59,14 @@ func TestDetectType_ReferenceOverlaySweep(t *testing.T) {
 			relPath = path
 		}
 
+		data, readErr := os.ReadFile(path)
+
 		// Check known non-vendored packages are NOT vendored.
 		if nonVendored[relPath] {
-			pt, detErr := DetectType(path)
-			if detErr != nil {
-				t.Errorf("DetectType(%s): %v", relPath, detErr)
-			} else if pt == TypeVendored {
-				t.Errorf("%s: DetectType = %q, should NOT be vendored", relPath, pt)
+			if readErr != nil {
+				t.Errorf("read %s: %v", relPath, readErr)
+			} else if pt := detectFromRaw(string(data)); pt == TypeVendored {
+				t.Errorf("%s: detect = %q, should NOT be vendored", relPath, pt)
 			}
 		}
 
@@ -73,11 +74,10 @@ func TestDetectType_ReferenceOverlaySweep(t *testing.T) {
 		for npmPkg := range npmPkgs {
 			if strings.Contains(relPath, npmPkg) {
 				seenNpm[npmPkg] = true
-				pt, detErr := DetectType(path)
-				if detErr != nil {
-					t.Errorf("DetectType(%s): %v", relPath, detErr)
-				} else if pt != TypeNPM {
-					t.Errorf("%s: DetectType = %q, want %q", relPath, pt, TypeNPM)
+				if readErr != nil {
+					t.Errorf("read %s: %v", relPath, readErr)
+				} else if pt := detectFromRaw(string(data)); pt != TypeNPM {
+					t.Errorf("%s: detect = %q, want %q", relPath, pt, TypeNPM)
 				}
 			}
 		}

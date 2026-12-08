@@ -106,9 +106,6 @@ func TestColor_Helpers(t *testing.T) {
 	if got := c.Red(input); got != input {
 		t.Errorf("Red() = %q, want %q (color disabled)", got, input)
 	}
-	if got := c.Green(input); got != input {
-		t.Errorf("Green() = %q, want %q", got, input)
-	}
 	if got := c.Yellow(input); got != input {
 		t.Errorf("Yellow() = %q, want %q", got, input)
 	}
@@ -117,8 +114,5 @@ func TestColor_Helpers(t *testing.T) {
 	}
 	if got := c.Dim(input); got != input {
 		t.Errorf("Dim() = %q, want %q", got, input)
-	}
-	if got := c.Hyperlink(input, "http://example.com"); got != input {
-		t.Errorf("Hyperlink() = %q, want %q", got, input)
 	}
 }

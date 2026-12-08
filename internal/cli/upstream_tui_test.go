@@ -453,7 +453,7 @@ func TestUpstreamModel_RunsAction(t *testing.T) {
 	if calledPkg != "dev-util/alpha" {
 		t.Errorf("action ran for %q, want dev-util/alpha", calledPkg)
 	}
-	lines = m.ActionLines()
+	lines = m.actionLines
 	if len(lines) != 2 || !strings.Contains(lines[0], "prepared dev-util/alpha") {
 		t.Errorf("action lines = %v", lines)
 	}
@@ -471,8 +471,8 @@ func TestUpstreamModel_ActionError(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	drainCmd(t, m, cmd)
-	if m.ActionErr() == nil || !strings.Contains(m.ActionErr().Error(), "test failed") {
-		t.Errorf("ActionErr() = %v", m.ActionErr())
+	if m.actionErr == nil || !strings.Contains(m.actionErr.Error(), "test failed") {
+		t.Errorf("ActionErr() = %v", m.actionErr)
 	}
 	if !strings.Contains(m.View(), "test failed") {
 		t.Errorf("view does not show the action error:\n%s", m.View())
@@ -513,7 +513,7 @@ func TestUpstreamModel_ProgressAppendsUnknownSteps(t *testing.T) {
 	m.applyActionProgress(ActionProgress{Step: "manifest", State: ActionStepRunning})
 	m.applyActionProgress(ActionProgress{Done: true})
 
-	steps := m.ActionSteps()
+	steps := m.actionSteps
 	if len(steps) != 2 {
 		t.Fatalf("steps = %+v, want prepare and manifest", steps)
 	}
@@ -692,7 +692,7 @@ func TestUpstreamModel_BlankOutputLineDoesNotStallAction(t *testing.T) {
 	if m.mode == modeRunning {
 		t.Error("blank output line left the action running")
 	}
-	if lines := m.ActionLines(); len(lines) != 2 || lines[1] != "Preparing foo..." {
+	if lines := m.actionLines; len(lines) != 2 || lines[1] != "Preparing foo..." {
 		t.Errorf("completion was stranded after a blank line: %v", lines)
 	}
 }
@@ -791,7 +791,7 @@ func TestUpstreamModel_TestProgressChecklist(t *testing.T) {
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	drainCmd(t, m, cmd)
 
-	steps := m.ActionSteps()
+	steps := m.actionSteps
 	if len(steps) != 3 {
 		t.Fatalf("steps = %v, want 3 entries", steps)
 	}
@@ -815,8 +815,8 @@ func TestUpstreamModel_DropsStaleActionEvent(t *testing.T) {
 	if m.mode != modeRunning {
 		t.Errorf("mode = %v, want modeRunning; a stale event must not finish the action", m.mode)
 	}
-	if m.ActionErr() != nil {
-		t.Errorf("ActionErr = %v, want nil after dropping a stale event", m.ActionErr())
+	if m.actionErr != nil {
+		t.Errorf("ActionErr = %v, want nil after dropping a stale event", m.actionErr)
 	}
 }
 
@@ -832,8 +832,8 @@ func TestUpstreamModel_AcceptsCurrentActionEvent(t *testing.T) {
 	if m.mode != modeBrowse {
 		t.Errorf("mode = %v, want modeBrowse", m.mode)
 	}
-	if !errors.Is(m.ActionErr(), want) {
-		t.Errorf("ActionErr = %v, want %v", m.ActionErr(), want)
+	if !errors.Is(m.actionErr, want) {
+		t.Errorf("ActionErr = %v, want %v", m.actionErr, want)
 	}
 }
 
@@ -880,8 +880,8 @@ func TestUpstreamModel_EscCancelDropsCompletion(t *testing.T) {
 	}
 
 	m.Update(actionEventMsg(actionEvent{seq: 3, done: true, err: errors.New("signal: terminated")}))
-	if m.ActionErr() != nil {
-		t.Errorf("ActionErr = %v, want nil after a user-initiated cancel", m.ActionErr())
+	if m.actionErr != nil {
+		t.Errorf("ActionErr = %v, want nil after a user-initiated cancel", m.actionErr)
 	}
 }
 
@@ -1082,8 +1082,8 @@ func TestUpstreamModel_VisualMode(t *testing.T) {
 	if !m.visual {
 		t.Fatal("v did not enter visual mode")
 	}
-	if m.SelectionCount() != 1 {
-		t.Fatalf("after v: SelectionCount = %d, want 1", m.SelectionCount())
+	if len(m.selection) != 1 {
+		t.Fatalf("after v: SelectionCount = %d, want 1", len(m.selection))
 	}
 	view := m.View()
 	if !strings.Contains(view, "▸") {
@@ -1094,8 +1094,8 @@ func TestUpstreamModel_VisualMode(t *testing.T) {
 	}
 	// j/k move the cursor and extend the range.
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	if m.SelectionCount() != 2 {
-		t.Fatalf("after j: SelectionCount = %d, want 2", m.SelectionCount())
+	if len(m.selection) != 2 {
+		t.Fatalf("after j: SelectionCount = %d, want 2", len(m.selection))
 	}
 	got := m.SelectedPackages()
 	want := []string{"dev-util/alpha", "dev-util/broken"} // actionable rows sort first
@@ -1103,20 +1103,20 @@ func TestUpstreamModel_VisualMode(t *testing.T) {
 		t.Errorf("SelectedPackages = %v, want %v", got, want)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	if m.SelectionCount() != 3 {
-		t.Fatalf("after second j: SelectionCount = %d, want 3", m.SelectionCount())
+	if len(m.selection) != 3 {
+		t.Fatalf("after second j: SelectionCount = %d, want 3", len(m.selection))
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
-	if m.SelectionCount() != 2 {
-		t.Errorf("after k: SelectionCount = %d, want 2", m.SelectionCount())
+	if len(m.selection) != 2 {
+		t.Errorf("after k: SelectionCount = %d, want 2", len(m.selection))
 	}
 	// v exits visual mode but keeps the selection.
 	key(t, m, 'v')
 	if m.visual {
 		t.Error("second v did not exit visual mode")
 	}
-	if m.SelectionCount() != 2 {
-		t.Errorf("selection lost on exit: %d, want 2", m.SelectionCount())
+	if len(m.selection) != 2 {
+		t.Errorf("selection lost on exit: %d, want 2", len(m.selection))
 	}
 }
 
@@ -1125,8 +1125,8 @@ func TestUpstreamModel_VisualModeGKeyExtends(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyDown}) // cursor on row 1
 	key(t, m, 'v')
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'G'}}) // to last row
-	if m.SelectionCount() != 2 {
-		t.Fatalf("after G: SelectionCount = %d, want 2 (rows 1..2)", m.SelectionCount())
+	if len(m.selection) != 2 {
+		t.Fatalf("after G: SelectionCount = %d, want 2 (rows 1..2)", len(m.selection))
 	}
 	if !m.visual {
 		t.Error("visual mode ended unexpectedly")
@@ -1137,8 +1137,8 @@ func TestUpstreamModel_EscClearsSelectionThenQuits(t *testing.T) {
 	m := actionModel(t, UpstreamActions{})
 	key(t, m, 'v')
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.SelectionCount() != 0 {
-		t.Errorf("esc kept the selection: %d", m.SelectionCount())
+	if len(m.selection) != 0 {
+		t.Errorf("esc kept the selection: %d", len(m.selection))
 	}
 	if m.Quitting() {
 		t.Error("esc with a selection quit the session")
@@ -1180,8 +1180,8 @@ func TestUpstreamModel_MultiBumpFlow(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 	key(t, m, 'v') // exit visual, keep rows 0..2
-	if m.SelectionCount() != 3 {
-		t.Fatalf("SelectionCount = %d, want 3", m.SelectionCount())
+	if len(m.selection) != 3 {
+		t.Fatalf("SelectionCount = %d, want 3", len(m.selection))
 	}
 
 	key(t, m, 'b')
@@ -1222,8 +1222,8 @@ func TestUpstreamModel_MultiBumpFlow(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("child never received the commit message")
 	}
-	if m.SelectionCount() != 0 {
-		t.Errorf("selection survived a successful multi-bump: %d", m.SelectionCount())
+	if len(m.selection) != 0 {
+		t.Errorf("selection survived a successful multi-bump: %d", len(m.selection))
 	}
 	// Both rows update in place without a rescan.
 	byPkg := map[string]upstream.UpstreamResult{}
@@ -1397,8 +1397,8 @@ func TestUpstreamModel_VisualModeResetAfterMultiBump(t *testing.T) {
 		t.Error("visual mode survived the multi-bump")
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	if m.SelectionCount() != 0 {
-		t.Errorf("selection grew on j after the bump: %d", m.SelectionCount())
+	if len(m.selection) != 0 {
+		t.Errorf("selection grew on j after the bump: %d", len(m.selection))
 	}
 }
 
@@ -1418,14 +1418,14 @@ func TestUpstreamModel_CommitMsgEscCancels(t *testing.T) {
 		_, cmd = m.Update(msg)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if m.ActionErr() == nil || !strings.Contains(m.ActionErr().Error(), "commit cancelled") {
-		t.Errorf("ActionErr = %v, want a cancelled commit", m.ActionErr())
+	if m.actionErr == nil || !strings.Contains(m.actionErr.Error(), "commit cancelled") {
+		t.Errorf("ActionErr = %v, want a cancelled commit", m.actionErr)
 	}
 	if !strings.Contains(m.View(), "uncommitted") {
 		t.Errorf("view missing the uncommitted notice:\n%s", m.View())
 	}
-	if m.SelectionCount() != 0 {
-		t.Errorf("selection survived the cancel: %d", m.SelectionCount())
+	if len(m.selection) != 0 {
+		t.Errorf("selection survived the cancel: %d", len(m.selection))
 	}
 	if m.Quitting() {
 		t.Error("cancelling the commit quit the session")

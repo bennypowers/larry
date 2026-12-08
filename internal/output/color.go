@@ -76,22 +76,6 @@ func (c *ColorHelper) Red(text string) string {
 	return termenv.String(text).Foreground(termenv.ANSIRed).String()
 }
 
-// Cyan returns cyan-colored text.
-func (c *ColorHelper) Cyan(text string) string {
-	if !c.enabled {
-		return text
-	}
-	return termenv.String(text).Foreground(termenv.ANSICyan).String()
-}
-
-// Green returns green-colored text.
-func (c *ColorHelper) Green(text string) string {
-	if !c.enabled {
-		return text
-	}
-	return termenv.String(text).Foreground(termenv.ANSIGreen).String()
-}
-
 // Yellow returns yellow-colored text.
 func (c *ColorHelper) Yellow(text string) string {
 	if !c.enabled {
@@ -114,14 +98,6 @@ func (c *ColorHelper) Dim(text string) string {
 		return text
 	}
 	return termenv.String(text).Foreground(termenv.ANSIBrightBlack).String()
-}
-
-// Hyperlink creates an OSC 8 hyperlink.
-func (c *ColorHelper) Hyperlink(text, url string) string {
-	if !c.enabled {
-		return text
-	}
-	return "\033]8;;" + url + "\033\\" + text + "\033]8;;\033\\"
 }
 
 // ConfigError represents a configuration validation error.

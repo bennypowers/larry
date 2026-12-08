@@ -379,63 +379,6 @@ func BuildVariableMap(raw string, pe *atom.ParsedEbuild) VariableMap {
 	return vars
 }
 
-// ResolveSRCURIWithVars resolves a SRC_URI string with a custom variable map.
-// It handles mirror://npm/, mirror://pypi/, and mirror://kernel/; other
-// mirror schemes are an error (a guessed URL would 404 silently).
-// Pure variable assignments (MY_P="...", etc.) are stripped before URI resolution.
-func ResolveSRCURIWithVars(uri string, vars VariableMap) ([]string, error) {
-	if uri == "" {
-		return nil, nil
-	}
-
-	// Pre-process: strip leading "SRC_URI=" prefix if present.
-	stripped := strings.TrimSpace(uri)
-	if strings.HasPrefix(stripped, "SRC_URI=") {
-		stripped = strings.TrimLeft(stripped[8:], " \t=")
-		uri = stripped
-	}
-
-	rawEntries := splitSRCURI(uri)
-
-	resolved := make([]string, 0, len(rawEntries))
-	for _, raw := range rawEntries {
-		entry := strings.TrimSpace(raw)
-		if entry == "" {
-			continue
-		}
-
-		// Skip pure variable assignment entries like MY_P="..." or MY_PN="${PV}"
-		if isPureAssignment(entry) {
-			continue
-		}
-
-		// Also strip "SRC_URI=" prefix from individual entries
-		// (handles multi-line SRC_URI where assignments and URIs are on same line)
-		strippedEntry := strings.TrimSpace(entry)
-		if strings.HasPrefix(strippedEntry, "SRC_URI=") {
-			strippedEntry = strings.TrimLeft(strippedEntry[8:], " \t=")
-			// Strip surrounding quotes
-			strippedEntry = strings.TrimSpace(strippedEntry)
-			if len(strippedEntry) >= 2 && strippedEntry[0] == '"' && strippedEntry[len(strippedEntry)-1] == '"' {
-				strippedEntry = strippedEntry[1 : len(strippedEntry)-1]
-			}
-			entry = strippedEntry
-		}
-
-		if vars != nil {
-			entry = ExpandVariables(entry, vars)
-		}
-
-		resolvedEntry, err := resolveMirror(entry)
-		if err != nil {
-			return nil, err
-		}
-		resolved = append(resolved, resolvedEntry)
-	}
-
-	return resolved, nil
-}
-
 // isPureAssignment checks if an entry is a bare variable assignment like MY_P="value"
 // but NOT a Portage variable line like DEPEND="...", SRC_URI="...", etc.
 func isPureAssignment(entry string) bool {
@@ -472,41 +415,6 @@ func isPureAssignment(entry string) bool {
 	return false
 }
 
-// splitSRCURI splits a SRC_URI string into individual URI entries.
-// Backslash-newline continuations are joined; literal backslash sequences
-// are NOT separators — no real ebuild uses them in a SRC_URI (plan 44).
-func splitSRCURI(uri string) []string {
-	uri = strings.ReplaceAll(uri, "\\\n", " ")
-	return strings.Fields(uri)
-}
-
-// resolveMirror resolves a mirror:// URI entry. Schemes not defined here
-// return an error rather than a guessed URL: a wrong mirror URL 404s
-// silently downstream (plan 44). Verified mappings:
-//
-//   - npm:    the guru repo's thirdpartymirrors defines npm → https://registry.npmjs.org/
-//   - pypi:   the PyPI source layout is packages/source/<letter>/<name>/<file>
-//             (files.pythonhosted.org/packages/<letter>/... 404s)
-//   - kernel: kernel.org serves its tarballs under /pub/
-func resolveMirror(uri string) (string, error) {
-	if !strings.HasPrefix(uri, "mirror://") {
-		return uri, nil
-	}
-
-	rest := strings.TrimPrefix(uri, "mirror://")
-
-	switch {
-	case strings.HasPrefix(rest, "npm/"):
-		return "https://registry.npmjs.org/" + strings.TrimPrefix(rest, "npm/"), nil
-	case strings.HasPrefix(rest, "pypi/"):
-		return "https://files.pythonhosted.org/packages/source/" + strings.TrimPrefix(rest, "pypi/"), nil
-	case strings.HasPrefix(rest, "kernel/"):
-		return "https://www.kernel.org/pub/" + strings.TrimPrefix(rest, "kernel/"), nil
-	}
-
-	return "", fmt.Errorf("unsupported mirror scheme in %q", uri)
-}
-
 // IsNpmRegistryURL reports whether a variable-expanded SRC_URI entry URL
 // points at the npm registry, either via the legacy mirror://npm/ scheme or
 // directly (https://registry.npmjs.org/…).
@@ -514,30 +422,6 @@ func IsNpmRegistryURL(url string) bool {
 	return strings.HasPrefix(url, "mirror://npm/") ||
 		strings.HasPrefix(url, "https://registry.npmjs.org/") ||
 		strings.HasPrefix(url, "http://registry.npmjs.org/")
-}
-
-// ResolveNpmDistfile resolves a mirror://npm/ URI to the actual npm registry URL.
-func ResolveNpmDistfile(uri string, vars VariableMap) (string, error) {
-	if !strings.Contains(uri, "mirror://npm/") {
-		return "", fmt.Errorf("not an npm mirror URI: %s", uri)
-	}
-
-	expanded := ExpandVariables(uri, vars)
-
-	if strings.HasPrefix(expanded, "mirror://npm/") {
-		return "https://registry.npmjs.org/" + strings.TrimPrefix(expanded, "mirror://npm/"), nil
-	}
-
-	if strings.HasPrefix(expanded, "https://registry.npmjs.org/") {
-		return expanded, nil
-	}
-
-	parts := strings.SplitN(expanded, "/", 2)
-	if len(parts) >= 2 {
-		return "https://registry.npmjs.org/" + parts[1], nil
-	}
-
-	return "", fmt.Errorf("cannot resolve npm URI: %s", uri)
 }
 
 // SrcUriEntry is one downloadable item parsed out of a SRC_URI value.

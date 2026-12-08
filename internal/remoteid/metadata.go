@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // rawRemoteIdXML is the raw XML representation of a <remote-id> element.
@@ -88,28 +87,3 @@ func (m *Metadata) GetRemoteIds() []*RemoteId {
 	return m.Remotes
 }
 
-// FindUpstreamURL attempts to find an upstream URL from metadata.xml.
-func (m *Metadata) FindUpstreamURL() string {
-	if m == nil || m.Longdesc == "" {
-		return ""
-	}
-	for _, line := range strings.Split(m.Longdesc, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.Contains(line, "http://") || strings.Contains(line, "https://") {
-			start := strings.Index(line, "http")
-			if start >= 0 {
-				end := strings.IndexAny(line[start:], " \t\n")
-				if end == -1 {
-					end = len(line)
-				}
-				return line[start:end]
-			}
-		}
-	}
-	return ""
-}
-
-// HasRemoteIds reports whether this metadata contains any remote-id entries.
-func (m *Metadata) HasRemoteIds() bool {
-	return m != nil && len(m.Remotes) > 0
-}

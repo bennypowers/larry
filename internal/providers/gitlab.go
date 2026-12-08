@@ -185,9 +185,9 @@ func NewGitLabProvider(rl *ratelimit.RateLimiter) provider.UpstreamProvider {
 	}
 }
 
-// NewGitLabProviderWithClient creates a new GitLabProvider with a specific HTTP client.
+// newGitLabProviderWithClient creates a new GitLabProvider with a specific HTTP client.
 // Useful for testing with httptest.Server.
-func NewGitLabProviderWithClient(rl *ratelimit.RateLimiter, client *httpclient.Client) provider.UpstreamProvider {
+func newGitLabProviderWithClient(rl *ratelimit.RateLimiter, client *httpclient.Client) provider.UpstreamProvider {
 	return &GitLabProvider{
 		RateLimiter: rl,
 		Client:      client,

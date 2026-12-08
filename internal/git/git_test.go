@@ -297,38 +297,6 @@ func TestSplitOwnerRepo(t *testing.T) {
 	}
 }
 
-func TestLatestCommit(t *testing.T) {
-	repo, err := Open(".")
-	if err != nil {
-		t.Skip("current directory is not a git repo")
-	}
-
-	hash, err := repo.LatestCommit()
-	if err != nil {
-		t.Fatalf("LatestCommit(): %v", err)
-	}
-	if hash == "" {
-		t.Fatal("LatestCommit() returned empty string")
-	}
-	if len(hash) != 40 {
-		t.Errorf("LatestCommit() returned hash of length %d, want 40", len(hash))
-	}
-}
-
-func TestHasRemote(t *testing.T) {
-	repo, err := Open(".")
-	if err != nil {
-		t.Skip("current directory is not a git repo")
-	}
-
-	if !repo.HasRemote("origin") {
-		t.Error("HasRemote(\"origin\") should return true")
-	}
-	if repo.HasRemote("nonexistent") {
-		t.Error("HasRemote(\"nonexistent\") should return false")
-	}
-}
-
 func TestTags(t *testing.T) {
 	// Test operates on the current repo (see below).
 	_ = t.TempDir() // keep the test clean
@@ -362,46 +330,6 @@ func TestListTagsSorted(t *testing.T) {
 	_ = infos
 }
 
-func TestResolveTag(t *testing.T) {
-	repo, err := Open(".")
-	if err != nil {
-		t.Skip("current directory is not a git repo")
-	}
-
-	// Get first tag and try to resolve it
-	tagNames, err := repo.Tags()
-	if err != nil || len(tagNames) == 0 {
-		t.Skip("no tags to test")
-	}
-
-	hash, err := repo.ResolveTag(tagNames[0])
-	if err != nil {
-		t.Fatalf("ResolveTag(%q): %v", tagNames[0], err)
-	}
-	if hash == (plumbing.Hash{}) {
-		t.Fatalf("ResolveTag(%q) returned zero hash", tagNames[0])
-	}
-}
-
-func TestCommitByTag(t *testing.T) {
-	repo, err := Open(".")
-	if err != nil {
-		t.Skip("current directory is not a git repo")
-	}
-
-	tagNames, err := repo.Tags()
-	if err != nil || len(tagNames) == 0 {
-		t.Skip("no tags to test")
-	}
-
-	commit, err := repo.CommitByTag(tagNames[0])
-	if err != nil {
-		t.Fatalf("CommitByTag(%q): %v", tagNames[0], err)
-	}
-	if commit == "" {
-		t.Fatalf("CommitByTag(%q) returned empty string", tagNames[0])
-	}
-}
 
 func TestTags_SortedByDate(t *testing.T) {
 	// Create a temporary repo with multiple tags at different times

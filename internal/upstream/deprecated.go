@@ -70,8 +70,3 @@ func LoadDeprecatedPackages(overlayDir string) map[string]DeprecatedInfo {
 
 	return result
 }
-
-// IsDeprecated checks if a package atom is deprecated or renamed.
-func (di *DeprecatedInfo) IsDeprecated() bool {
-	return di != nil && (di.Source == "deprecated" || di.Source == "renamed")
-}

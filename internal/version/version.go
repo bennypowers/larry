@@ -580,7 +580,3 @@ func Compare(a, b string) int {
 	return va.Compare(vb)
 }
 
-// Less is Compare(a, b), for slices.SortFunc / sort.Slice.
-func Less(a, b string) int {
-	return Compare(a, b)
-}

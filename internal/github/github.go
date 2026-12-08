@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"strings"
 
-	"bennypowers.dev/larry/internal/git"
 	"bennypowers.dev/larry/internal/output"
 	"bennypowers.dev/larry/internal/version"
 )
@@ -366,14 +365,3 @@ func normalizeDigest(digest string) string {
 	return digest
 }
 
-// GetLatestTag returns the latest tag name from the repository.
-func GetLatestTag(repo *git.Repo) (string, error) {
-	infos, err := repo.ListTagsSorted()
-	if err != nil {
-		return "", err
-	}
-	if len(infos) == 0 {
-		return "", fmt.Errorf("no tags found")
-	}
-	return infos[0].Name, nil
-}

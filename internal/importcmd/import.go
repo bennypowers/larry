@@ -227,8 +227,8 @@ func (l *ImportLogger) SetOut(w io.Writer) { l.out = w }
 // SetErr sets the writer for Warn/Error.
 func (l *ImportLogger) SetErr(w io.Writer) { l.err = w }
 
-// Messages returns a copy of captured messages (for testing).
-func (l *ImportLogger) Messages() []string {
+// messages returns a copy of captured messages (for tests in this package).
+func (l *ImportLogger) messages() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out := make([]string, len(l.msgs))
