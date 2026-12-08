@@ -50,6 +50,11 @@ func PrepareCargo(ei *ebuild.EbuildInfo, cfg *PrepareConfig) error {
 		return nil
 	}
 
+	// D6: distdir must be set — no default fallback
+	if cfg.Distdir == "" {
+		return errDistdirUnresolved("cargo")
+	}
+
 	// 1. Find the upstream forge, owner, repo
 	raw, err := os.ReadFile(ei.Path)
 	if err != nil {

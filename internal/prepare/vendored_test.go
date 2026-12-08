@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -372,132 +371,13 @@ func TestVendored_CopyToDistdir_CreateDistdir(t *testing.T) {
 // ghReleaseView tests via StubRunner
 // ---------------------------------------------------------------------------
 
-func TestVendored_GhReleaseView_Exists(t *testing.T) {
-	runner := github.NewStubRunner()
-	runner.Outputs["gh release view pkg --json tagName,url"] = []byte(`{"tagName":"pkg","url":"https://github.com/owner/pkg/releases/tag/pkg"}`)
-
-	exists, err := ghReleaseViewExists("pkg", "", runner)
-	if err != nil {
-		t.Fatalf("ghReleaseViewExists failed: %v", err)
-	}
-	if !exists {
-		t.Error("expected release to exist")
-	}
-}
-
-func TestVendored_GhReleaseView_NotExists(t *testing.T) {
-	runner := github.NewStubRunner()
-	runner.Errors["gh release view pkg --json tagName,url"] = fmt.Errorf("release not found")
-
-	exists, err := ghReleaseViewExists("pkg", "", runner)
-	if err != nil {
-		t.Fatalf("ghReleaseViewExists failed: %v", err)
-	}
-	if exists {
-		t.Error("expected release to not exist")
-	}
-}
-
-func TestVendored_GhReleaseView_OtherErrorPropagates(t *testing.T) {
-	// Auth/network failures must not read as "release does not exist" —
-	// they surface later as confusing create-release errors instead.
-	runner := github.NewStubRunner()
-	runner.Errors["gh release view pkg --json tagName,url"] = fmt.Errorf("gh: authentication required")
-
-	exists, err := ghReleaseViewExists("pkg", "", runner)
-	if err == nil {
-		t.Fatal("expected non-not-found gh error to propagate")
-	}
-	if !strings.Contains(err.Error(), "authentication required") {
-		t.Errorf("error = %v, want it to contain the underlying gh error", err)
-	}
-	if exists {
-		t.Error("exists should be false on error")
-	}
-}
-
-func TestVendored_GhReleaseView_ExitOneNotFoundIsNotAnError(t *testing.T) {
-	// gh's documented not-found shape: exit code 1 with "not found" on
-	// stderr (exec.Cmd.Output captures stderr into *exec.ExitError).
-	cmd := exec.Command("sh", "-c", `echo 'release not found' >&2; exit 1`)
-	if _, err := cmd.Output(); err == nil {
-		t.Fatal("test setup: expected sh to exit 1")
-	} else {
-		runner := github.NewStubRunner()
-		runner.Errors["gh release view pkg --json tagName,url"] = err
-
-		exists, viewErr := ghReleaseViewExists("pkg", "", runner)
-		if viewErr != nil {
-			t.Fatalf("exit-1 not-found must yield (false, nil), got %v", viewErr)
-		}
-		if exists {
-			t.Error("expected release to not exist")
-		}
-	}
-}
-
 // ---------------------------------------------------------------------------
 // ghReleaseCreate tests via StubRunner
 // ---------------------------------------------------------------------------
 
-func TestVendored_GhReleaseCreate(t *testing.T) {
-	rec := &argvRecorder{inner: github.NewStubRunner()}
-
-	err := ghReleaseCreate("pkg", "", "pkg", rec)
-	if err != nil {
-		t.Fatalf("ghReleaseCreate failed: %v", err)
-	}
-
-	want := []string{
-		"gh", "release", "create", "pkg",
-		"--title", "pkg deps",
-		"--notes", "npm dependency cache for pkg",
-	}
-	if len(rec.argv) != 1 {
-		t.Fatalf("runner ran %d command(s), want 1: %v", len(rec.argv), rec.argv)
-	}
-	if !reflect.DeepEqual(rec.argv[0], want) {
-		t.Errorf("gh argv = %v, want %v", rec.argv[0], want)
-	}
-}
-
-func TestVendored_GhReleaseCreate_Failure(t *testing.T) {
-	runner := github.NewStubRunner()
-	runner.Errors["gh release create pkg --title pkg deps --notes npm dependency cache for pkg"] = fmt.Errorf("gh error")
-
-	err := ghReleaseCreate("pkg", "", "pkg", runner)
-	if err == nil {
-		t.Fatal("expected error from gh release create")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // ghUpload tests via StubRunner
 // ---------------------------------------------------------------------------
-
-func TestVendored_GhUpload(t *testing.T) {
-	runner := github.NewStubRunner()
-
-	tmpDir := t.TempDir()
-	tarballPath := filepath.Join(tmpDir, "deps.tar.xz")
-	if err := os.WriteFile(tarballPath, []byte("fake-tarball"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	err := ghUploadAsset("pkg", tarballPath, "", runner)
-	if err != nil {
-		t.Fatalf("ghUploadAsset failed: %v", err)
-	}
-}
-
-func TestVendored_GhUpload_MissingFile(t *testing.T) {
-	runner := github.NewStubRunner()
-
-	err := ghUploadAsset("pkg", "/nonexistent/file.tar.gz", "", runner)
-	if err == nil {
-		t.Fatal("expected error for missing file")
-	}
-}
 
 // ---------------------------------------------------------------------------
 // dry-run behavior
@@ -805,7 +685,6 @@ func TestVendored_ParseDepSpecsFromURI(t *testing.T) {
 
 // TestVendored_NpmAssetContractIsNpmCache verifies the npm TarballContent
 // matches what npmCreateDepsTarball actually produces (npm-cache/).
-// This test follows the existing stub-runner pattern (see TestVendored_GhReleaseView_Exists).
 func TestVendored_NpmAssetContractIsNpmCache(t *testing.T) {
 	ds := parseDepSpec("pkg-1.0.0-npm-deps.tar.xz")
 	if ds.TarballContent != "npm-cache" {

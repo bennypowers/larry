@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -284,8 +283,7 @@ func PrepareDir(dir string, cfg *PrepareConfig) error {
 				Kind: ProgressError, Package: f, Message: err.Error(),
 				Err: err, Done: i + 1, Total: len(files),
 			})
-			// Direct stderr is the non-TUI fallback; TUI consumers use the event.
-			fmt.Fprintf(os.Stderr, "prepare %s: %v\n", f, err)
+			reportPrepareDirError(cfg, f, err)
 			failures++
 		}
 	}
@@ -300,6 +298,24 @@ func PrepareDir(dir string, cfg *PrepareConfig) error {
 // and only the Manifest was regenerated. It points the user at the escape hatch.
 const genericManifestOnlyWarning = "this package type has no pipeline; only the Manifest was regenerated — add " + larryconfig.Dir + "/" + larryconfig.PrepareScript + " to do more"
 
+// errDistdirUnresolved is returned by every pipeline entry point when the
+// distdir was never resolved. AGENTS.md: the distdir resolves once in
+// internal/config and is passed as a parameter — the pipeline never sniffs
+// the environment for it.
+func errDistdirUnresolved(prefix string) error {
+	return fmt.Errorf("%s: distdir unresolved", prefix)
+}
+
+// splitOwnerRepo splits an "owner/repo" string for the github client, which
+// pins every release call with -R owner/repo.
+func splitOwnerRepo(repo string) (owner, name string, err error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return "", "", fmt.Errorf("invalid GitHub repo %q (want owner/repo)", repo)
+	}
+	return owner, name, nil
+}
+
 // prepareGeneric runs pkgdev manifest on a generic ebuild.
 func prepareGeneric(ei *ebuild.EbuildInfo, cfg *PrepareConfig) error {
 	// Warn: this type has no pipeline beyond the Manifest.
@@ -308,6 +324,11 @@ func prepareGeneric(ei *ebuild.EbuildInfo, cfg *PrepareConfig) error {
 	// In dry-run mode, skip manifest
 	if cfg.DryRun {
 		return nil
+	}
+
+	// D6: distdir must be set — no default fallback. Fail before any mutation.
+	if cfg.Distdir == "" {
+		return errDistdirUnresolved("prepare")
 	}
 
 	// Backup the ebuild
@@ -345,28 +366,25 @@ func warnToLogger(cfg *PrepareConfig, msg string) {
 	fmt.Fprintf(os.Stderr, "*** %s\n", msg)
 }
 
-// parsePVRaw parses a PV string and returns (basePV, revision).
-func parsePVRaw(pv string) (string, int) {
-	// Check for revision suffix: -rN
-	revRegex := regexp.MustCompile(`-r(\d+)$`)
-	if matches := revRegex.FindStringSubmatch(pv); matches != nil {
-		pv = strings.TrimSuffix(pv, matches[0])
-		var rev int
-		_, _ = fmt.Sscanf(matches[1], "%d", &rev) // matches[1] is \d+ from regex; error ignored // matches[1] is already \d+ from regex, error ignored
-		return pv, rev
+// reportPrepareDirError routes a per-package PrepareDir failure. The
+// ProgressError event is always emitted by the caller; this decides the
+// human-readable channel: the logger when one is configured, raw stderr
+// only when no consumer exists at all and no TUI owns the screen (plan 45 —
+// raw writes under a TUI corrupt the screen the events are meant to own).
+func reportPrepareDirError(cfg *PrepareConfig, file string, err error) {
+	if cfg.Log != nil {
+		cfg.Log.Error("prepare %s: %v", file, err)
+		return
 	}
-	return pv, 0
+	if cfg.Progress != nil || cfg.UseTUI {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "prepare %s: %v\n", file, err)
 }
 
-// isLiveVersion checks if a PV is a live version (9999).
-func isLiveVersion(pv string) bool {
-	return pv == "9999"
-}
-
-// isRevisionBump checks if the current version is a revision bump.
-func isRevisionBump(pv string, rev int) bool {
-	return rev > 0
-}
+// parsePVRaw, isLiveVersion, isRevisionBump, getEnv, verifyDistfiles, and
+// extractDistfilesFromSRCURI were deleted in plan 45: dead helpers kept
+// alive by tests only (PV/revision parsing lives in internal/atom).
 
 // collectEbuilds finds all .ebuild files in a directory.
 func collectEbuilds(dir string) ([]string, error) {
@@ -387,37 +405,6 @@ func collectEbuilds(dir string) ([]string, error) {
 		}
 	}
 	return files, nil
-}
-
-// getEnv reads an environment variable.
-func getEnv(key string) string {
-	return os.Getenv(key)
-}
-
-// verifyDistfiles checks that all distfiles exist in the distdir.
-func verifyDistfiles(distdir string, distfiles []string) bool {
-	if distdir == "" {
-		return true // no distdir means we don't check
-	}
-	for _, df := range distfiles {
-		path := filepath.Join(distdir, df)
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return false
-		}
-	}
-	return true
-}
-
-// extractDistfilesFromSRCURI parses distfile names from a resolved SRC_URI.
-func extractDistfilesFromSRCURI(srcURI string) []string {
-	var distfiles []string
-	for _, part := range strings.Fields(srcURI) {
-		// Remove any hash URLs (e.g., ?mirror=...)
-		if !strings.Contains(part, "?") {
-			distfiles = append(distfiles, part)
-		}
-	}
-	return distfiles
 }
 
 // customPrepareSandboxWarning is printed once to alert users that the
@@ -579,12 +566,30 @@ func runCustomPrepare(ei *ebuild.EbuildInfo, scriptPath string, cfg *PrepareConf
 	return nil
 }
 
+// sandboxInheritedEnv is the whitelist of environment names a custom
+// prepare script may inherit from larry's own environment (plan 45). The
+// blacklist it replaces passed everything through except a short deny list —
+// new dangerous vars (and secrets like GITHUB_TOKEN or the SSH agent socket)
+// were exploitable by default. gh authenticates through the config under
+// HOME (~/.config/gh), so no token env var is inherited; git credential
+// helpers configured under HOME keep working. Scripts that need another
+// name get it added here explicitly, on the record.
+var sandboxInheritedEnv = map[string]bool{
+	"HOME":        true,
+	"USER":        true,
+	"http_proxy":  true,
+	"https_proxy": true,
+	"NO_PROXY":    true,
+}
+
 // sandboxEnv builds a sandboxed environment for custom prepare scripts,
-// modeled after Portage's ebuild.sh environment handling. tmpDir is the
-// larry-owned temp dir exposed as TMPDIR/TMP/TEMP; the caller owns its
-// lifetime (it must outlive the script's execution).
+// modeled after Portage's ebuild.sh environment handling. Only the
+// sandboxInheritedEnv whitelist is inherited from larry's environment;
+// PATH is rewritten to system directories; everything else is larry-set.
+// tmpDir is the larry-owned temp dir exposed as TMPDIR/TMP/TEMP; the caller
+// owns its lifetime (it must outlive the script's execution).
 func sandboxEnv(ei *ebuild.EbuildInfo, cfg *PrepareConfig, tmpDir string) []string {
-	// Start with a minimal set of inherited env vars
+	// PATH is always the system dirs — never inherited.
 	systemDirs := []string{
 		"/usr/local/sbin", "/usr/local/bin",
 		"/usr/sbin", "/usr/bin",
@@ -592,28 +597,13 @@ func sandboxEnv(ei *ebuild.EbuildInfo, cfg *PrepareConfig, tmpDir string) []stri
 	}
 	systemPath := strings.Join(systemDirs, ":")
 
-	// Dangerous vars to strip (matching Portage's unset list)
-	dangerousVars := map[string]bool{
-		"GZIP": true, "BZIP": true, "BZIP2": true, "CDPATH": true,
-		"GREP_OPTIONS": true, "GREP_COLOR": true, "GLOBIGNORE": true,
-		"BASH_COMPAT": true, "BASH_ENV": true,
-		// Shell options that can affect behavior
-		"PROMPT_COMMAND": true, "PROMPT_DIRTRIM": true,
-	}
-
 	env := make([]string, 0, 64)
+	env = append(env, "PATH="+systemPath)
 	for _, e := range os.Environ() {
 		key := strings.SplitN(e, "=", 2)[0]
-		// Whitelist safe vars, strip dangerous ones
-		if dangerousVars[key] {
-			continue
+		if sandboxInheritedEnv[key] {
+			env = append(env, e)
 		}
-		if key == "PATH" {
-			// Restrict PATH to system directories only
-			env = append(env, "PATH="+systemPath)
-			continue
-		}
-		env = append(env, e)
 	}
 
 	// Add larry-specific env vars

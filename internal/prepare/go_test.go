@@ -205,6 +205,18 @@ func (r *recRunner) Run(cmd *exec.Cmd) error {
 
 func (r *recRunner) Output(cmd *exec.Cmd) ([]byte, error) {
 	r.calls = append(r.calls, cmd.Args)
+	// Emulate gh release semantics for internal/github.Client (plan 45):
+	// a bare `release view` probe of a nonexistent release is a not-found
+	// error (that is how EnsureRelease discriminates), while
+	// `release view --json assets` reports an empty asset list.
+	if len(cmd.Args) >= 3 && cmd.Args[0] == "gh" && cmd.Args[1] == "release" && cmd.Args[2] == "view" {
+		for _, a := range cmd.Args {
+			if a == "--json" {
+				return []byte(`{"assets":[]}`), nil
+			}
+		}
+		return nil, errors.New("release not found")
+	}
 	return nil, nil
 }
 

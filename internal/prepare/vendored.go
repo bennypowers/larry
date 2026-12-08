@@ -1,7 +1,6 @@
 package prepare
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -210,63 +209,9 @@ func copyTarballToDistdir(srcTarball, distdir string) error {
 }
 
 // ---------------------------------------------------------------------------
-// GitHub helpers — release view, create, upload
+// GitHub release operations go through internal/github.Client (plan 45):
+// EnsureRelease + UploadAsset, never a local gh argv copy.
 // ---------------------------------------------------------------------------
-
-// ghReleaseViewExists checks if a GitHub release tag exists.
-func ghReleaseViewExists(tag, repo string, runner github.CmdRunner) (bool, error) {
-	cmd := exec.Command("gh", "release", "view", tag, "--json", "tagName,url")
-	if repo != "" {
-		cmd.Args = append(cmd.Args, "--repo", repo)
-	}
-	// Don't override cmd.Env — let it inherit from os.Environ() so auth tokens work
-
-	out, err := runner.Output(cmd)
-	if err != nil {
-		if github.IsNotFound(err) {
-			return false, nil // release absent — not an error for our purposes
-		}
-		return false, fmt.Errorf("gh release view %s: %w", tag, err)
-	}
-
-	if len(out) == 0 {
-		return false, nil
-	}
-
-	// Verify it's actually our tag
-	var result struct {
-		TagName string `json:"tagName"`
-	}
-	if err := json.Unmarshal(out, &result); err != nil {
-		return false, err
-	}
-
-	return result.TagName == tag, nil
-}
-
-// ghReleaseCreate creates a GitHub release for the given tag.
-func ghReleaseCreate(tag, repo, pn string, runner github.CmdRunner) error {
-	cmd := exec.Command("gh", "release", "create", tag,
-		"--title", pn+" deps",
-		"--notes", "npm dependency cache for "+pn)
-	if repo != "" {
-		cmd.Args = append(cmd.Args, "--repo", repo)
-	}
-	return runner.Run(cmd)
-}
-
-// ghUploadAsset uploads a tarball asset to a GitHub release.
-func ghUploadAsset(tag, tarballPath, repo string, runner github.CmdRunner) error {
-	if _, err := os.Stat(tarballPath); err != nil {
-		return fmt.Errorf("asset file not found: %w", err)
-	}
-
-	cmd := exec.Command("gh", "release", "upload", tag, tarballPath, "--clobber")
-	if repo != "" {
-		cmd.Args = append(cmd.Args, "--repo", repo)
-	}
-	return runner.Run(cmd)
-}
 
 // ---------------------------------------------------------------------------
 // resolveBuildDir returns the working directory for a vendored dep spec.
@@ -294,7 +239,16 @@ func PrepareVendored(ei *ebuild.EbuildInfo, cfg *PrepareConfig) error {
 		return nil
 	}
 
+	// D6: distdir must be set — no default fallback.
+	if cfg.Distdir == "" {
+		return errDistdirUnresolved("vendored")
+	}
 	distdir := cfg.Distdir
+
+	owner, repoName, err := splitOwnerRepo(cfg.GitHubRepo)
+	if err != nil {
+		return fmt.Errorf("vendored: %w", err)
+	}
 
 	// 1. Parse ebuild path to get PN from directory name
 	pe, err := atom.ParseEbuildPath(ei.Path)
@@ -339,6 +293,9 @@ func PrepareVendored(ei *ebuild.EbuildInfo, cfg *PrepareConfig) error {
 
 	// 4. For each dep, resolve build dir, run vendor command, create tarball, upload
 	gh := github.NewClient()
+	if cfg.Runner != nil {
+		gh = github.NewClientWithRunner(cfg.Runner)
+	}
 	for _, ds := range depSpecs {
 		// Resolve working directory (uses vendor_dirs from .larry/config.yaml when present)
 		buildDir := resolveBuildDir(extractDir, pe, pkgCfg, ds)
@@ -357,17 +314,11 @@ func PrepareVendored(ei *ebuild.EbuildInfo, cfg *PrepareConfig) error {
 			return fmt.Errorf("copy to distdir: %w", err)
 		}
 
-		// Upload to GitHub release
-		exists, err := ghReleaseViewExists(ei.Pkg, cfg.GitHubRepo, gh.Runner())
-		if err != nil {
-			return fmt.Errorf("check release %s: %w", ei.Pkg, err)
+		// Upload to GitHub release via the shared client (plan 45).
+		if err := gh.EnsureRelease(owner, repoName, ei.Pkg); err != nil {
+			return fmt.Errorf("ensure release %s: %w", ei.Pkg, err)
 		}
-		if !exists {
-			if err := ghReleaseCreate(ei.Pkg, cfg.GitHubRepo, ei.Pkg, gh.Runner()); err != nil {
-				return fmt.Errorf("create release %s: %w", ei.Pkg, err)
-			}
-		}
-		if err := ghUploadAsset(ei.Pkg, outputTarball, cfg.GitHubRepo, gh.Runner()); err != nil {
+		if err := gh.UploadAsset(owner, repoName, ei.Pkg, outputTarball, ds.DistName); err != nil {
 			return fmt.Errorf("upload asset %s: %w", ds.DistName, err)
 		}
 	}

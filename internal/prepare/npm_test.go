@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -1108,28 +1107,6 @@ func TestNpm_TarballCompressionFromExtension(t *testing.T) {
 	})
 }
 
-func TestNpm_ReleaseCreatePassesNotes(t *testing.T) {
-	// D7: gh release create tag --title "pn deps" --notes "npm dependency cache for pn"
-	rec := &argvRecorder{inner: github.NewStubRunner()}
-
-	err := ghReleaseCreate("v1.0.0", "", "fish-lsp", rec)
-	if err != nil {
-		t.Fatalf("ghReleaseCreate: %v", err)
-	}
-
-	want := []string{
-		"gh", "release", "create", "v1.0.0",
-		"--title", "fish-lsp deps",
-		"--notes", "npm dependency cache for fish-lsp",
-	}
-	if len(rec.argv) != 1 {
-		t.Fatalf("runner ran %d command(s), want 1: %v", len(rec.argv), rec.argv)
-	}
-	if !reflect.DeepEqual(rec.argv[0], want) {
-		t.Errorf("gh argv = %v, want %v", rec.argv[0], want)
-	}
-}
-
 func TestNpm_PrefetchesSiblingVersions(t *testing.T) {
 	// D5: npmPrefetchPackage downloads sibling version distfiles
 	pkgDir := t.TempDir()
@@ -1241,26 +1218,3 @@ SRC_URI="mirror://npm/foo-pkg/foo-1.0.0.tgz"
 	}
 }
 
-func TestNpm_ReleaseUploadUsesClobber(t *testing.T) {
-	// gh release upload <tag> <path> --clobber
-	rec := &argvRecorder{inner: github.NewStubRunner()}
-
-	tmpDir := t.TempDir()
-	assetPath := filepath.Join(tmpDir, "deps.tar.xz")
-	if err := os.WriteFile(assetPath, []byte("fake"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	err := ghUploadAsset("v1.0.0", assetPath, "", rec)
-	if err != nil {
-		t.Fatalf("ghUploadAsset: %v", err)
-	}
-
-	want := []string{"gh", "release", "upload", "v1.0.0", assetPath, "--clobber"}
-	if len(rec.argv) != 1 {
-		t.Fatalf("runner ran %d command(s), want 1: %v", len(rec.argv), rec.argv)
-	}
-	if !reflect.DeepEqual(rec.argv[0], want) {
-		t.Errorf("gh argv = %v, want %v", rec.argv[0], want)
-	}
-}

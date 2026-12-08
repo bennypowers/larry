@@ -67,10 +67,17 @@ deletions land.
       (pypi → `packages/source/…`, kernel → `www.kernel.org/pub/`) and errors
       on unverifiable schemes; dead exports (`SRCURIVars`, `ResolveSRCURI`)
       deleted; `-528/+204` lines
-- [ ] `45-PLAN-PREPARE-HARDENING.md` — `internal/prepare` + bump:
-      gh-copy deletion, distdir hard-error, sandbox whitelist, `.bak`
-      clobber guard, single-bump rollback, AGENTS.md manifest-rule
-      reconciliation
+- [x] `45-PLAN-PREPARE-HARDENING.md` — ✅ done: gh argv copies deleted
+      (vendored/npm/go call `github.Client`; `ListReleaseAssets` tolerates
+      empty view output); distdir is a hard error (`<pkg>: distdir
+      unresolved`) at every pipeline entry — `PORTAGE_DISTDIR` sniffing gone;
+      `sandboxEnv` flipped to a whitelist (HOME/USER/proxies only — no
+      `GITHUB_TOKEN`/`SSH_AUTH_SOCK`/GIT_* inheritance, ladybird re-verified);
+      `Backup` refuses to clobber a stale `.bak`; single bump takes the
+      before-snapshot + `bump.Rollback` treatment (clean worktree on
+      prepare/verify/commit failure); `PrepareDir` failures route through
+      the logger/events instead of raw stderr; dead helpers deleted;
+      AGENTS.md manifest bullet reconciled with the single-ebuild merge path
 - [ ] `46-PLAN-PROVIDERS-CORRECTNESS.md` — `internal/providers` +
       `internal/version`: SourceHut endpoint verdict, tag-prefix stripping
       moved to per-package config
@@ -87,8 +94,8 @@ asset digest from `gh release view --json assets` (verified: gh ≥ 2.102 report
 per asset) and `--clobber`s only on mismatch — the `clobber bool` parameter is deleted;
 every release method passes `-R owner/repo` (no cwd dependence). Dead exports
 `DownloadSourceTarball`/`GetTagCommit` deleted with their tests; `GetLatestTag` kept
-(live caller in `internal/providers`). The vendored.go/npm.go argv copies remain — plan 45
-deletes them and re-points callers at this package.
+(live caller in `internal/providers`). The vendored.go/npm.go argv copies remained at that point — plan 45
+deleted them and re-pointed callers at this package.
 
 Plan 42 (httpclient fidelity) ✅ done: prototype-clone request path in
 `internal/httpclient` — caller headers and context survive, retry replays the

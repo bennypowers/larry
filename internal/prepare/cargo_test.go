@@ -837,33 +837,6 @@ KEYWORDS="~amd64"
 	_ = updated
 }
 
-// ---------------------------------------------------------------------------
-// Cargo pipeline: manifest generation
-// ---------------------------------------------------------------------------
-
-func TestCargo_Pipeline_ManifestGeneration(t *testing.T) {
-	// Verify distfiles before manifest
-	tmpDir := t.TempDir()
-	distDir := filepath.Join(tmpDir, "dist")
-	if err := os.MkdirAll(distDir, 0755); err != nil {
-		t.Fatalf("create dist dir: %v", err)
-	}
-
-	// Create a distfile
-	if err := os.WriteFile(filepath.Join(distDir, "rust-cli-0.1.0.tar.gz"), []byte("tarball"), 0644); err != nil {
-		t.Fatalf("write distfile: %v", err)
-	}
-
-	// Verify distfiles should return true
-	files := extractDistfilesFromSRCURI("rust-cli-0.1.0.tar.gz")
-	if !verifyDistfiles(distDir, files) {
-		t.Error("verifyDistfiles should return true when distfile exists")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Cargo pipeline: dry-run
-// ---------------------------------------------------------------------------
 
 func TestCargo_Pipeline_DryRun_SkipsAllMutations(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -976,44 +949,6 @@ KEYWORDS="~amd64"
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Cargo pipeline: revision bump skip
-// ---------------------------------------------------------------------------
-
-func TestCargo_Pipeline_RevisionBump_SkipUpload(t *testing.T) {
-	dir := t.TempDir()
-
-	// Create a tarball in DISTDIR (simulating existing asset)
-	distPath := filepath.Join(dir, "dist")
-	if err := os.MkdirAll(distPath, 0755); err != nil {
-		t.Fatalf("create dist dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(distPath, "test-rust-cli-1.0.0-crates.tar.xz"), []byte("existing"), 0644); err != nil {
-		t.Fatalf("write distfile: %v", err)
-	}
-
-	// Revision bump: -r1
-	_ = &ebuild.EbuildInfo{
-		Category: "dev-rust",
-		Pkg:      "test-rust-cli",
-		PVVal:    "1.0.0",
-		PVal:     "test-rust-cli-1.0.0",
-		SRC_URI:  "mirror://github/${PN}/${P}.tar.gz",
-	}
-
-	// Detect PV and revision
-	basePV, rev := parsePVRaw("1.0.0-r1")
-	if basePV != "1.0.0" {
-		t.Errorf("parsePVRaw(1.0.0-r1) = %q, want 1.0.0", basePV)
-	}
-	if rev != 1 {
-		t.Errorf("parsePVRaw(1.0.0-r1) rev = %d, want 1", rev)
-	}
-
-	if !isRevisionBump(basePV, rev) {
-		t.Error("1.0.0-r1 should be a revision bump")
-	}
-}
 
 // ---------------------------------------------------------------------------
 // Cargo pipeline: Cargo.lock parsing edge cases

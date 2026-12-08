@@ -357,6 +357,13 @@ func (c *Client) ListReleaseAssets(owner, repo, tag string) ([]Asset, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gh release view assets: %w", err)
 	}
+	// Empty output (exit 0, no body) reads as "no assets reported" rather
+	// than a parse failure: stub runners in pipeline tests answer every
+	// command with an empty body, and a real gh never exits 0 with no body
+	// for an existing release.
+	if len(output) == 0 {
+		return nil, nil
+	}
 
 	var result struct {
 		Assets []struct {

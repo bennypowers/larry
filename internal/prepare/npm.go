@@ -62,10 +62,12 @@ func npmPrepare(ei *ebuild.EbuildInfo, cfg *PrepareConfig) (retErr error) {
 		return nil
 	}
 
-	distDir := cfg.Distdir
-	if distDir == "" {
-		distDir = getEnv("PORTAGE_DISTDIR")
+	// D6: distdir must be set — the distdir resolves once in
+	// internal/config and is passed as a parameter. No env sniffing.
+	if cfg.Distdir == "" {
+		return errDistdirUnresolved("npm")
 	}
+	distDir := cfg.Distdir
 
 	// Guard (D4): reject ${P} in release tag before any work.
 	if strings.Contains(ei.Raw, "releases/download/${P}/") {
@@ -150,53 +152,47 @@ func npmPrepare(ei *ebuild.EbuildInfo, cfg *PrepareConfig) (retErr error) {
 				_ = Restore(ei.Path) // best-effort recovery after failure
 				return fmt.Errorf("npm: invalid release asset name %q in %s (must be a plain filename)", assetName, releasesURL)
 			}
-			assetPath := filepath.Join(distDir, assetName)
+			owner, repoName, err := splitOwnerRepo(cfg.GitHubRepo)
+			if err != nil {
+				_ = Restore(ei.Path) // best-effort recovery after failure
+				return fmt.Errorf("npm: %w", err)
+			}
 			gh := github.NewClient()
 			if cfg.Runner != nil {
 				gh = github.NewClientWithRunner(cfg.Runner)
 			}
+			assetPath := filepath.Join(distDir, assetName)
 			if _, err := os.Stat(assetPath); err == nil {
 				// Check if the existing tarball has the correct npm-cache/ format.
 				// Old tarballs created by larry had node_modules/ which is incompatible
 				// with `npm --offline --cache` in the ebuild. Regenerate if needed.
 				if !npmDepsTarballHasCache(assetPath) {
 					output.Debug("asset has wrong format (node_modules instead of npm-cache), regenerating...")
+					if err := npmCreateDepsTarball(mainDistfile, distDir, assetName); err != nil {
+						_ = Restore(ei.Path) // best-effort recovery after failure
+						return fmt.Errorf("npm: create deps tarball: %w", err)
+					}
+					output.Debug("asset regenerated, uploading...")
+				} else {
+					output.Debug("uploading asset: " + assetPath)
+				}
+			} else {
+				// Asset not in distdir — create it from the npm package.
+				output.Debug("asset not in distdir, creating...")
 				if err := npmCreateDepsTarball(mainDistfile, distDir, assetName); err != nil {
 					_ = Restore(ei.Path) // best-effort recovery after failure
 					return fmt.Errorf("npm: create deps tarball: %w", err)
 				}
-				output.Debug("asset regenerated, uploading...")
-			} else {
-				output.Debug("uploading asset: " + assetPath)
+				output.Debug("asset created, uploading...")
 			}
-			exists, err := ghReleaseViewExists(tag, cfg.GitHubRepo, gh.Runner())
-			if err != nil {
+			if err := gh.EnsureRelease(owner, repoName, tag); err != nil {
 				_ = Restore(ei.Path) // best-effort recovery after failure
-				return fmt.Errorf("npm: check release %s: %w", tag, err)
+				return fmt.Errorf("npm: ensure release %s: %w", tag, err)
 			}
-			if !exists {
-				if err := ghReleaseCreate(tag, cfg.GitHubRepo, ei.PN(), gh.Runner()); err != nil {
-					_ = Restore(ei.Path) // best-effort recovery after failure
-					return fmt.Errorf("npm: create release %s: %w", tag, err)
-				}
-			}
-			if err := ghUploadAsset(tag, assetPath, cfg.GitHubRepo, gh.Runner()); err != nil {
+			if err := gh.UploadAsset(owner, repoName, tag, assetPath, assetName); err != nil {
 				_ = Restore(ei.Path) // best-effort recovery after failure
 				return fmt.Errorf("npm: upload asset %s: %w", assetName, err)
 			}
-		} else {
-			// Asset not in distdir — create it from npm package
-			output.Debug("asset not in distdir, creating...")
-			if err := npmCreateDepsTarball(mainDistfile, distDir, assetName); err != nil {
-				_ = Restore(ei.Path) // best-effort recovery after failure
-				return fmt.Errorf("npm: create deps tarball: %w", err)
-			}
-			output.Debug("asset created, uploading...")
-			if err := npmUploadAsset(tag, assetName, distDir, cfg.GitHubRepo, ei.PN(), gh.Runner()); err != nil {
-				_ = Restore(ei.Path) // best-effort recovery after failure
-				return fmt.Errorf("npm: upload asset %s: %w", assetName, err)
-			}
-		}
 		}
 	} else {
 		output.Debug("no GitHub release URL found in SRC_URI")
@@ -363,27 +359,6 @@ func npmCopyToDistdir(srcPath, distDir string) error {
 		return fmt.Errorf("npm: copy distfile: %w", err)
 	}
 
-	return nil
-}
-
-// npmUploadAsset uploads a deps tarball to the GitHub release.
-func npmUploadAsset(tag, assetName, distDir, repo, pn string, runner github.CmdRunner) error {
-	// Check if release exists
-	exists, err := ghReleaseViewExists(tag, repo, runner)
-	if err != nil {
-		return fmt.Errorf("check release %s: %w", tag, err)
-	}
-	if !exists {
-		if err := ghReleaseCreate(tag, repo, pn, runner); err != nil {
-			return fmt.Errorf("create release %s: %w", tag, err)
-		}
-	}
-
-	assetPath := filepath.Join(distDir, assetName)
-	if err := ghUploadAsset(tag, assetPath, repo, runner); err != nil {
-		return fmt.Errorf("upload asset %s: %w", assetName, err)
-	}
-	fmt.Fprintln(os.Stderr, "[larry] npm: asset uploaded to GitHub release")
 	return nil
 }
 

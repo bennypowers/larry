@@ -337,6 +337,11 @@ Runs the appropriate pipeline based on the ebuild's `INHERIT` line:
 | `vendor` | Download vendor tarball from SRC_URI |
 | (none) | Generic: manifest only (no pipeline) |
 
+The distdir must resolve before any pipeline runs: set `--distdir`,
+`$LARRY_DISTDIR`, or the Portage/config defaults (see `larry --help`). An
+unresolved distdir is a hard error — pipelines never fall back to sniffing
+the environment. `--dry-run` skips the requirement.
+
 #### Patch dry-run
 
 For any ebuild with a `PATCHES` list, prepare dry-runs every patch against
@@ -351,9 +356,13 @@ cannot be resolved from `SRC_URI`, or when `.larry/config.yaml` sets
 #### Escape hatch: `.larry/prepare.sh`
 
 Any package type can be handled by placing an executable `.larry/prepare.sh`
-script in the ebuild's directory. The script runs with a sandboxed environment
-(PATH restricted, dangerous vars stripped) and receives `EBUILD`, `PN`, `PV`,
-`P`, `CATEGORY`, and `DISTDIR` as environment variables.
+script in the ebuild's directory. The script runs with a sandboxed environment:
+`PATH` restricted to system directories, and only an allowlist of the parent
+environment is inherited (`HOME`, `USER`, `http_proxy`, `https_proxy`,
+`NO_PROXY`) — secrets like `GITHUB_TOKEN` and the SSH agent socket are never
+passed through; `gh` authenticates via the config under `HOME`.
+The script receives `EBUILD`, `PN`, `PV`, `P`, `CATEGORY`, and `DISTDIR`
+as environment variables, plus a sandbox `TMPDIR`.
 
 Example reference script: [rpi-kernel-prepare.sh](../docs/examples/rpi-kernel-prepare.sh)
 for `sys-kernel/raspberrypi-kernel` ebuilds.

@@ -88,6 +88,12 @@ func init() {
 	bumpCmd.RunE = runBump
 }
 
+// commitPkgDir stages and commits the changes under a package directory.
+// Tests replace it to inject commit failures (plan 45 T5).
+var commitPkgDir = func(repo *git.Repo, msg, dir string) (string, error) {
+	return repo.CommitWithDir(msg, dir)
+}
+
 func runBump(cmd *cobra.Command, args []string) error {
 	if err := validateProgressMode(bumpProgress); err != nil {
 		return err
@@ -144,15 +150,54 @@ func runBump(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Run bump.
+	// Snapshot the worktree before any mutation: every failure path below
+	// rolls the package directory back against it, so a failed bump never
+	// leaves a dirty worktree (plan 45 — parity with multi-bump).
 	progress := newProgressEmitter(bumpProgress)
 	bumpSteps := []string{"bump", "prepare", "commit"}
 	if bumpVerifyCompile {
 		bumpSteps = []string{"bump", "prepare", "verify-compile", "commit"}
 	}
 	progress.start(bumpSteps...)
+
+	repo, err := git.Open(overlayRoot)
+	if err != nil {
+		progress.step("bump", stepFailed)
+		progress.fail(err)
+		return fmt.Errorf("bump: %w", err)
+	}
+	before, err := repo.Status()
+	if err != nil {
+		progress.step("bump", stepFailed)
+		progress.fail(err)
+		return fmt.Errorf("bump: worktree status: %w", err)
+	}
+
+	// Package directory to roll back; refined to result.PackageName once the
+	// bump result exists.
+	pkgName := ""
+	if len(args) > 0 {
+		pkgName = args[0]
+	}
+	var result *bump.BumpResult
+	rollback := func(cause error) error {
+		dir := pkgName
+		if dir == "" && result != nil {
+			dir = result.PackageName
+		}
+		if dir != "" {
+			if rerr := bump.Rollback(repo, before, dir); rerr != nil {
+				log.Warn("rollback %s: %v", dir, rerr)
+			} else if !cfg.Quiet {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "rolled back %s\n", dir)
+			}
+		}
+		return cause
+	}
+
+	// Run bump.
 	progress.step("bump", stepRunning)
-	result, err := bump.Bump(bump.BumpConfig{
+	result, err = bump.Bump(bump.BumpConfig{
 		Dir:             pkgPath,
 		Mode:            mode,
 		Version:         bumpVersion,
@@ -162,7 +207,7 @@ func runBump(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		progress.step("bump", stepFailed)
 		progress.fail(err)
-		return fmt.Errorf("bump failed: %w", err)
+		return rollback(fmt.Errorf("bump failed: %w", err))
 	}
 	progress.step("bump", stepDone)
 
@@ -221,7 +266,7 @@ func runBump(cmd *cobra.Command, args []string) error {
 		_ = os.Remove(result.NewFile) // best-effort cleanup on prepare failure
 		progress.step("prepare", stepFailed)
 		progress.fail(err)
-		return fmt.Errorf("prepare failed: %w", err)
+		return rollback(fmt.Errorf("prepare failed: %w", err))
 	}
 	progress.step("prepare", stepDone)
 
@@ -233,16 +278,13 @@ func runBump(cmd *cobra.Command, args []string) error {
 			_ = os.Remove(result.NewFile) // best-effort cleanup on verify failure
 			progress.step("verify-compile", stepFailed)
 			progress.fail(err)
-			return fmt.Errorf("verify-compile failed: %w", err)
+			return rollback(fmt.Errorf("verify-compile failed: %w", err))
 		}
 		progress.step("verify-compile", stepDone)
 	}
 
 	// Commit the bump (only files in the package directory).
-	var pkgName string
-	if len(args) > 0 {
-		pkgName = args[0]
-	} else {
+	if pkgName == "" {
 		pkgName = result.PackageName
 	}
 	if pkgName != "" {
@@ -253,19 +295,11 @@ func runBump(cmd *cobra.Command, args []string) error {
 			msg = fmt.Sprintf("bump(%s): %s", pkgName, result.NewVersion)
 		}
 		progress.step("commit", stepRunning)
-		repo, err := git.Open(overlayRoot)
+		commitHash, err := commitPkgDir(repo, msg, pkgName)
 		if err != nil {
 			progress.step("commit", stepFailed)
 			progress.fail(err)
-			return fmt.Errorf("commit: %w", err)
-		}
-		// Stage only files in the package directory to avoid picking up
-		// stale files from previous failed bumps in other packages.
-		commitHash, err := repo.CommitWithDir(msg, pkgName)
-		if err != nil {
-			progress.step("commit", stepFailed)
-			progress.fail(err)
-			return fmt.Errorf("commit: %w", err)
+			return rollback(fmt.Errorf("commit: %w", err))
 		}
 		progress.step("commit", stepDone)
 		log.Debug("committed %s: %s", commitHash[:7], msg)

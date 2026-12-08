@@ -75,8 +75,13 @@ disagree on the same file is a bug, not a feature.
 ### Manifest pipeline order
 fetch **all** distfiles for **all** ebuilds in the package → verify → `rm -f Manifest` →
 `pkgdev manifest -d $DISTDIR <category/package>` from the overlay root → verify.
-Target `category/package`, never a single ebuild path: `rm Manifest` plus a single-file
-target destroys sibling versions' entries.
+Full runs (and `--all`) target `category/package`. Single-ebuild targeting is allowed
+only with the staleness/FILES fallbacks intact: a single-ebuild `pkgdev manifest`
+merges into the existing Manifest (sibling entries survive), but merge mode never
+re-hashes, so stale DIST entries or a missing FILES line for the target ebuild force
+a full package regeneration — which is the only path that removes the Manifest first.
+`rm Manifest` therefore happens **only** on the full-package path; pairing it with a
+single-file target destroys sibling versions' entries.
 
 ### Prefer `pkgdev` over `ebuild digest`
 `pkgdev manifest` handles eclass expansion (`${CARGO_CRATE_URIS}`) and category-level

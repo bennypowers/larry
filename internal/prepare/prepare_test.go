@@ -2,7 +2,6 @@ package prepare
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,95 +91,6 @@ func TestDetectTypeFromInfo(t *testing.T) {
 			}
 			if got != tt.wantType {
 				t.Errorf("DetectTypeFromInfo() = %q, want %q", got, tt.wantType)
-			}
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
-
-
-
-
-// parsePVRaw tests
-// ---------------------------------------------------------------------------
-
-func TestParsePVRaw(t *testing.T) {
-	tests := []struct {
-		name     string
-		pv       string
-		wantPV   string
-		wantR    int
-	}{
-		{"simple", "1.0.0", "1.0.0", 0},
-		{"with_r", "1.0.0-r2", "1.0.0", 2},
-		{"with_p", "6.1.0_p20230915", "6.1.0_p20230915", 0},
-		{"with_p_and_r", "6.1.0_p20230915-r1", "6.1.0_p20230915", 1},
-		{"live", "9999", "9999", 0},
-		{"live_with_r", "9999-r3", "9999", 3},
-		{"empty", "", "", 0},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pv, r := parsePVRaw(tt.pv)
-			if pv != tt.wantPV {
-				t.Errorf("parsePVRaw(%q) pv = %q, want %q", tt.pv, pv, tt.wantPV)
-			}
-			if r != tt.wantR {
-				t.Errorf("parsePVRaw(%q) r = %d, want %d", tt.pv, r, tt.wantR)
-			}
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
-// isLiveVersion tests
-// ---------------------------------------------------------------------------
-
-func TestIsLiveVersion(t *testing.T) {
-	tests := []struct {
-		name string
-		pv   string
-		want bool
-	}{
-		{"1.0.0", "1.0.0", false},
-		{"9999", "9999", true},
-		{"_p20230915", "6.1.0_p20230915", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := isLiveVersion(tt.pv)
-			if got != tt.want {
-				t.Errorf("isLiveVersion(%q) = %v, want %v", tt.pv, got, tt.want)
-			}
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
-// isRevisionBump tests
-// ---------------------------------------------------------------------------
-
-func TestIsRevisionBump(t *testing.T) {
-	tests := []struct {
-		name string
-		pv   string
-		rev  int
-		want bool
-	}{
-		{"1.0.0-r1", "1.0.0", 1, true},
-		{"1.0.0-r2", "1.0.0", 2, true},
-		{"1.0.0", "1.0.0", 0, false},
-		{"9999-r1", "9999", 1, true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := isRevisionBump(tt.pv, tt.rev)
-			if got != tt.want {
-				t.Errorf("isRevisionBump(%q, %d) = %v, want %v", tt.pv, tt.rev, got, tt.want)
 			}
 		})
 	}
@@ -285,31 +195,6 @@ func TestBackup_Rollback(t *testing.T) {
 	}
 }
 
-func TestBackupDir(t *testing.T) {
-	dir := t.TempDir()
-
-	// Create multiple files
-	for i := 0; i < 3; i++ {
-		path := filepath.Join(dir, fmt.Sprintf("pkg-%d.ebuild", i))
-		if err := os.WriteFile(path, []byte("EAPI=8\n"), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// Backup all files in directory
-	if err := BackupDir(dir); err != nil {
-		t.Fatalf("BackupDir returned error: %v", err)
-	}
-
-	// Verify all .bak files exist
-	for i := 0; i < 3; i++ {
-		bakPath := filepath.Join(dir, fmt.Sprintf("pkg-%d.ebuild.bak", i))
-		if _, err := os.Stat(bakPath); os.IsNotExist(err) {
-			t.Fatalf(".bak file for pkg-%d.ebuild not found", i)
-		}
-	}
-}
-
 func TestBackupNonExistent(t *testing.T) {
 	err := Backup("/nonexistent/file.ebuild")
 	if err == nil {
@@ -372,77 +257,6 @@ func TestManifestArgs_MatchesRunner(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// verifyDistfiles tests
-// ---------------------------------------------------------------------------
-
-func TestVerifyDistfiles(t *testing.T) {
-	dir := t.TempDir()
-
-	// Create a distfile
-	distPath := filepath.Join(dir, "my-pkg-1.0.0.tar.gz")
-	if err := os.WriteFile(distPath, []byte("content"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Test with existing distfile
-	if !verifyDistfiles(dir, []string{"my-pkg-1.0.0.tar.gz"}) {
-		t.Error("verifyDistfiles returned false for existing distfile")
-	}
-
-	// Test with missing distfile
-	if verifyDistfiles(dir, []string{"my-pkg-1.0.0.tar.gz", "missing-file.tar.gz"}) {
-		t.Error("verifyDistfiles returned true for missing distfile")
-	}
-
-	// Test empty distdir → always true
-	if !verifyDistfiles("", []string{"any-file"}) {
-		t.Error("verifyDistfiles with empty distdir should return true")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// extractDistfilesFromSRCURI tests
-// ---------------------------------------------------------------------------
-
-func TestExtractDistfilesFromSRCURI(t *testing.T) {
-	tests := []struct {
-		name     string
-		srcURI   string
-		expected []string
-	}{
-		{
-			name:     "single",
-			srcURI:   "mirror://test/file.tar.gz",
-			expected: []string{"mirror://test/file.tar.gz"},
-		},
-		{
-			name:     "multiple",
-			srcURI:   "mirror://test/a.tar.gz mirror://test/b.tar.gz",
-			expected: []string{"mirror://test/a.tar.gz", "mirror://test/b.tar.gz"},
-		},
-		{
-			name:     "with_mirror_param",
-			srcURI:   "mirror://test/a.tar.gz?mirror=1 mirror://test/b.tar.gz",
-			expected: []string{"mirror://test/b.tar.gz"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := extractDistfilesFromSRCURI(tt.srcURI)
-			if len(result) != len(tt.expected) {
-				t.Errorf("extractDistfilesFromSRCURI returned %d files, want %d", len(result), len(tt.expected))
-			}
-			for i, want := range tt.expected {
-				if i < len(result) && result[i] != want {
-					t.Errorf("result[%d] = %q, want %q", i, result[i], want)
-				}
-			}
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
 // findManifestRunner tests
 // ---------------------------------------------------------------------------
 
@@ -469,24 +283,6 @@ func TestFindManifestRunner_NotFound(t *testing.T) {
 		t.Fatal("findManifestRunner should fail when binary not in PATH")
 	}
 	_ = origPath
-}
-
-// ---------------------------------------------------------------------------
-// getEnv tests
-// ---------------------------------------------------------------------------
-
-func TestGetEnv(t *testing.T) {
-	t.Setenv("TEST_LARRY_VAR", "test_value")
-
-	val := getEnv("TEST_LARRY_VAR")
-	if val != "test_value" {
-		t.Errorf("getEnv() = %q, want %q", val, "test_value")
-	}
-
-	val = getEnv("NONEXISTENT_VAR_12345")
-	if val != "" {
-		t.Errorf("getEnv(missing) = %q, want empty", val)
-	}
 }
 
 // ---------------------------------------------------------------------------

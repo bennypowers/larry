@@ -42,10 +42,10 @@ func PrepareGo(ei *ebuild.EbuildInfo, cfg *PrepareConfig) (retErr error) {
 	}
 
 	// D6: distdir must be set — no default fallback
-	distDir := cfg.Distdir
-	if distDir == "" {
-		return fmt.Errorf("go: distdir is empty")
+	if cfg.Distdir == "" {
+		return errDistdirUnresolved("go")
 	}
+	distDir := cfg.Distdir
 
 	// 1. Find the upstream repository
 	owner, repo := findGoRepo(ei)
@@ -141,8 +141,15 @@ func PrepareGo(ei *ebuild.EbuildInfo, cfg *PrepareConfig) (retErr error) {
 	// where the ebuild will fetch it — never a guessed v${PV} tag.
 	if cfg.GitHubRepo != "" {
 		if tag, ok := goReleaseTag(ei, pe, cfg.GitHubRepo); ok {
+			ghOwner, ghRepoName, err := splitOwnerRepo(cfg.GitHubRepo)
+			if err != nil {
+				return fmt.Errorf("go: %w", err)
+			}
 			gh := github.NewClientWithRunner(runner)
-			if err := npmUploadAsset(tag, filepath.Base(outPath), distDir, cfg.GitHubRepo, ei.PN(), gh.Runner()); err != nil {
+			if err := gh.EnsureRelease(ghOwner, ghRepoName, tag); err != nil {
+				return fmt.Errorf("go: ensure release %s: %w", tag, err)
+			}
+			if err := gh.UploadAsset(ghOwner, ghRepoName, tag, outPath, filepath.Base(outPath)); err != nil {
 				// The ebuild's SRC_URI fetches this asset — a swallowed
 				// failure would ship an ebuild that 404s while larry exits 0.
 				return fmt.Errorf("go: upload deps asset: %w", err)
