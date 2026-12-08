@@ -118,154 +118,11 @@ func discoverTargets(overlayRoot string) ([]*PackageTarget, error) {
 }
 
 // ParseEbuildInfo parses an ebuild file and returns structured information.
-// It uses the shared ebuild parser for accurate multi-line value extraction.
+// Thin alias for ebuild.ParseEbuildFromFile — one parser, one variable map
+// (plan 44). The old private extractor/expandVar pair and the local
+// assignment scanner are gone; the shared ebuild package owns all of it.
 func ParseEbuildInfo(path string) (*ebuild.EbuildInfo, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-
-	content := string(data)
-	info := &ebuild.EbuildInfo{}
-
-	// Extract PV
-	if pv := extractVar(content, "PV"); pv != "" {
-		info.PVVal = pv
-	} else {
-		// Derive PV from filename via atom parser
-		pe, err := atom.ParseEbuildPath(path)
-		if err == nil {
-			info.PVVal = pe.PV
-		}
-	}
-
-	// Extract PN
-	if pn := extractVar(content, "PN"); pn != "" {
-		info.Pkg = pn
-	} else {
-		pe, err := atom.ParseEbuildPath(path)
-		if err == nil {
-			info.Pkg = pe.PN
-		}
-	}
-
-	// Extract SRC_URI
-	info.SRC_URI = extractVar(content, "SRC_URI")
-
-	// Extract HOMEPAGE
-	info.HOMEPAGE = extractVar(content, "HOMEPAGE")
-
-	// Extract DEPEND / RDEPEND / BDEPEND (plan 20a: multi-line aware).
-	info.DEPEND = extractVar(content, "DEPEND")
-	info.RDEPEND = extractVar(content, "RDEPEND")
-	info.BDEPEND = extractVar(content, "BDEPEND")
-
-	// Expand shell variables in DEPEND/RDEPEND/BDEPEND using a minimal var map.
-	// PN, PV, P are always available.  Also extract any custom variable
-	// assignments (MY_P=..., MY_PN=...) from the raw ebuild content so that
-	// e.g. RDEPEND="${DEPEND}\nbar" expands correctly when DEPEND was defined
-	// earlier in the file.
-	// Only expand the DEPEND/RDEPEND/BDEPEND fields themselves — not SRC_URI,
-	// which has its own expansion path (ebuild.ExpandVariables + BuildVariableMap).
-	varVars := ebuild.VariableMap{
-		"PN": info.PN(),
-		"PV": info.PV(),
-		"P":  info.PN() + "-" + info.PV(),
-	}
-	// Collect all variable assignments from the full ebuild content so that
-	// DEPEND, RDEPEND and BDEPEND can reference each other (e.g. RDEPEND="${DEPEND}").
-	for _, m := range npmAssignRe.FindAllStringSubmatch(content, -1) {
-		varVars[m[1]] = m[2]
-	}
-	if info.DEPEND != "" {
-		info.DEPEND = ebuild.ExpandVariables(info.DEPEND, varVars)
-	}
-	if info.RDEPEND != "" {
-		info.RDEPEND = ebuild.ExpandVariables(info.RDEPEND, varVars)
-	}
-	if info.BDEPEND != "" {
-		info.BDEPEND = ebuild.ExpandVariables(info.BDEPEND, varVars)
-	}
-
-	// Extract INHERIT
-	info.Inherit = ebuild.ParseInherit(content)
-
-	// Store raw inherit line for metadata detection
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "inherit ") {
-			info.InheritRaw = line[len("inherit "):]
-			break
-		}
-	}
-
-	// Store raw content for metadata detection
-	info.Raw = content
-
-	// Derive category from directory
-	info.Path = path
-	pe, _ := atom.ParseEbuildPath(path)
-	if pe != nil {
-		info.Category = pe.Category
-	}
-
-	return info, nil
-}
-
-// extractVar extracts a variable value from ebuild content.
-// Only matches variables at the start of a line (after optional whitespace).
-func extractVar(content, name string) string {
-	lines := strings.Split(content, "\n")
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if !strings.HasPrefix(trimmed, name+"=") {
-			continue
-		}
-		valuePart := strings.TrimSpace(trimmed[len(name)+1:])
-		if len(valuePart) >= 1 && (valuePart[0] == '"' || valuePart[0] == '\'') {
-			quote := valuePart[0]
-			end := strings.Index(valuePart[1:], string(quote))
-			if end >= 0 {
-				return valuePart[1 : 1+end]
-			}
-			// Multi-line value: collect lines after the opening-quote line until closing quote
-			var parts []string
-			parts = append(parts, valuePart[1:])
-			for j := i + 1; j < len(lines); j++ {
-				closeIdx := strings.Index(lines[j], string(quote))
-				if closeIdx >= 0 {
-					parts = append(parts, lines[j][:closeIdx])
-					return strings.Join(parts, "\n")
-				}
-				parts = append(parts, lines[j])
-			}
-			return strings.Join(parts, "\n")
-		}
-		end := strings.IndexAny(valuePart, " \t\n")
-		if end > 0 {
-			return valuePart[:end]
-		}
-		if len(valuePart) > 0 {
-			return valuePart
-		}
-	}
-	return ""
-}
-
-// expandVar expands shell variable patterns in PYPI_PN/MY_PN values.
-// Handles patterns like ${PN//-/_} (replace all dashes with underscores),
-// ${PN/-/_} (replace first dash with underscore), and ${PN} (literal).
-func expandVar(raw, pn string) string {
-	switch raw {
-	case "${PN//-/_}", "$PN//-/_":
-		return strings.ReplaceAll(pn, "-", "_")
-	case "${PN/-/_}", "$PN/-/_":
-		return strings.Replace(pn, "-", "_", 1)
-	case "${PN}", "$PN":
-		return pn
-	}
-	// Return raw value as-is if no known pattern
-	return raw
+	return ebuild.ParseEbuildFromFile(path)
 }
 
 // shouldSkip checks if a category should be skipped.
@@ -437,12 +294,15 @@ func ResolveRemoteId(ei *ebuild.EbuildInfo, providerType string) (*remoteid.Remo
 
 	switch providerType {
 	case "pypi":
-		// Use PYPI_PN if present, otherwise MY_PN, otherwise Gentoo PN
+		// Use PYPI_PN if present, otherwise MY_PN, otherwise Gentoo PN.
+		// Expansion goes through the shared whole-file variable map —
+		// ${PN//-/_}, ${PV} and friends all resolve (plan 44).
 		pypiName := ei.Pkg
-		if raw := extractVar(ei.Raw, "PYPI_PN"); raw != "" {
-			pypiName = expandVar(raw, ei.Pkg)
-		} else if raw := extractVar(ei.Raw, "MY_PN"); raw != "" {
-			pypiName = expandVar(raw, ei.Pkg)
+		vars := remoteIDVars(ei)
+		if raw := ebuild.ExtractVar(ei.Raw, "PYPI_PN"); raw != "" {
+			pypiName = ebuild.ExpandVariables(raw, vars)
+		} else if raw := ebuild.ExtractVar(ei.Raw, "MY_PN"); raw != "" {
+			pypiName = ebuild.ExpandVariables(raw, vars)
 		}
 		return &remoteid.RemoteId{
 			Type: remoteid.TypePyPI,
@@ -450,12 +310,12 @@ func ResolveRemoteId(ei *ebuild.EbuildInfo, providerType string) (*remoteid.Remo
 		}, nil
 	case "npm":
 		// Extract npm package name from SRC_URI mirror URL if available
-		name := extractNpmNameFromSRCURI(ei.SRC_URI, ei.Raw, ei.Pkg)
+		name := extractNpmNameFromSRCURI(ei)
 		if name == "" {
 			// Fall back to MY_NPM_NAME, NPM_PN, or Gentoo PN
-			if pn := extractVar(ei.Raw, "MY_NPM_NAME"); pn != "" {
+			if pn := ebuild.ExtractVar(ei.Raw, "MY_NPM_NAME"); pn != "" {
 				name = pn
-			} else if pn := extractVar(ei.Raw, "NPM_PN"); pn != "" {
+			} else if pn := ebuild.ExtractVar(ei.Raw, "NPM_PN"); pn != "" {
 				name = pn
 			} else {
 				name = ei.Pkg
@@ -1346,31 +1206,27 @@ enqueue:
 	return results, nil
 }
 
-// npmAssignRe mirrors the script's `grep -E '^[A-Z_]+="[^"]*"'`, widened to
-// allow digits in the variable name (MY_NPM_2 etc).
-var npmAssignRe = regexp.MustCompile(`(?m)^([A-Z][A-Z0-9_]*)="([^"]*)"$`)
-
-// npmVarMap builds a variable map from the raw ebuild content by scanning
-// every `^[A-Z_]+="…"` assignment — matching the script's behaviour.
-// Core vars are added last so they always win.
-//
-// TODO(plan 20): replace with the shared whole-ebuild variable map from
-// internal/ebuild.ExpandVariables + ebuild.BuildVariableMap.
-func npmVarMap(ei *ebuild.EbuildInfo) ebuild.VariableMap {
-	vars := make(ebuild.VariableMap)
-	for _, m := range npmAssignRe.FindAllStringSubmatch(ei.Raw, -1) {
-		vars[m[1]] = m[2]
+// remoteIDVars builds the variable map used to expand ${…} references in
+// ebuild metadata variables (PYPI_PN, MY_PN, …). Scanned assignments come
+// from the shared whole-file scanner; core vars fall back to the parsed
+// EbuildInfo when the file (or path) doesn't provide them.
+func remoteIDVars(ei *ebuild.EbuildInfo) ebuild.VariableMap {
+	vars := ebuild.BuildVariableMap(ei.Raw, nil)
+	if _, ok := vars["PN"]; !ok {
+		vars["PN"] = ei.Pkg
 	}
-	// Core vars last so they always win, matching the script's ordering.
-	vars["PN"] = ei.Pkg
-	vars["PV"] = ei.PVVal
-	vars["P"] = ei.Pkg + "-" + ei.PVVal
+	if _, ok := vars["PV"]; !ok {
+		vars["PV"] = ei.PVVal
+	}
+	if _, ok := vars["P"]; !ok && ei.Pkg != "" && ei.PVVal != "" {
+		vars["P"] = ei.Pkg + "-" + ei.PVVal
+	}
 	return vars
 }
 
-// extractNpmNameFromSRCURI extracts the npm package name from SRC_URI,
-// expanding every `^[A-Z_]+="…"` assignment in the raw ebuild (the script
-// scans all variable declarations, not just the ebuild's SRC_URI field).
+// extractNpmNameFromSRCURI extracts the npm package name from the ebuild's
+// SRC_URI, expanding every `^[A-Z_]+="…"` assignment in the raw ebuild (the
+// script scans all variable declarations, not just the ebuild's SRC_URI field).
 //
 // Algorithm: take the first line containing an npm registry URL (the legacy
 // mirror://npm/ scheme or a direct registry.npmjs.org URL), expand variables,
@@ -1385,14 +1241,14 @@ func npmVarMap(ei *ebuild.EbuildInfo) ebuild.VariableMap {
 // e.g., "mirror://npm/pkg/-/pkg-1.0.tgz" -> "pkg"
 // e.g., "https://registry.npmjs.org/@scope/pkg/-/pkg-1.0.tgz" -> "@scope/pkg"
 // e.g., "mirror://npm/${MY_SCOPE}/${PN}/-/${P}.tgz" -> "@scope/pkg"
-func extractNpmNameFromSRCURI(srcURI, fullContent, pn string) string {
-	lines := strings.Split(fullContent, "\n")
+func extractNpmNameFromSRCURI(ei *ebuild.EbuildInfo) string {
+	lines := strings.Split(ei.Raw, "\n")
 	for _, line := range lines {
 		if !strings.Contains(line, "mirror://npm/") && !strings.Contains(line, "registry.npmjs.org/") {
 			continue
 		}
-		// Expand variables using npmVarMap + the shared expander
-		vars := npmVarMap(&ebuild.EbuildInfo{Raw: fullContent, Pkg: pn})
+		// Expand variables using the shared whole-file variable map + expander
+		vars := remoteIDVars(ei)
 		path := ebuild.ExpandVariables(line, vars)
 
 		// Strip everything up to and including the registry prefix

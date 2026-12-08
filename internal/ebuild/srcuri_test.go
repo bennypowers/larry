@@ -30,15 +30,15 @@ func TestSRC_URI_Resolve_Npm(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			entries, err := ResolveSRCURI(tt.input)
+			entries, err := ResolveSRCURIWithVars(tt.input, nil)
 			if err != nil {
-				t.Fatalf("ResolveSRCURI(%q) error: %v", tt.input, err)
+				t.Fatalf("ResolveSRCURIWithVars(%q) error: %v", tt.input, err)
 			}
 			if len(entries) != tt.wantLen {
-				t.Fatalf("ResolveSRCURI(%q) returned %d entries, want %d: %v", tt.input, len(entries), tt.wantLen, entries)
+				t.Fatalf("ResolveSRCURIWithVars(%q) returned %d entries, want %d: %v", tt.input, len(entries), tt.wantLen, entries)
 			}
 			if entries[0] != tt.wantURI {
-				t.Errorf("ResolveSRCURI(%q) = %q, want %q", tt.input, entries[0], tt.wantURI)
+				t.Errorf("ResolveSRCURIWithVars(%q) = %q, want %q", tt.input, entries[0], tt.wantURI)
 			}
 		})
 	}
@@ -70,9 +70,9 @@ func TestSRC_URI_Resolve_CustomVars(t *testing.T) {
 
 func TestSRC_URI_Resolve_MultiEntry(t *testing.T) {
 	input := "mirror://npm/pkg/pkg-1.0.tgz https://example.com/other.tar.gz"
-	entries, err := ResolveSRCURI(input)
+	entries, err := ResolveSRCURIWithVars(input, nil)
 	if err != nil {
-		t.Fatalf("ResolveSRCURI() error: %v", err)
+		t.Fatalf("ResolveSRCURIWithVars() error: %v", err)
 	}
 	if len(entries) != 2 {
 		t.Fatalf("expected 2 entries, got %d", len(entries))
@@ -85,72 +85,75 @@ func TestSRC_URI_Resolve_MultiEntry(t *testing.T) {
 	}
 }
 
-// ---- TestSRC_URI_Resolve_GitHub: mirror://github/ passthrough ----
+// ---- TestResolveMirror table (plan 44 T4) ----
+// Every scheme is verified against Portage's actual mirror definitions or a
+// live fetch; unverifiable schemes must error, not return a guessed URL —
+// a wrong mirror URL 404s silently downstream.
 
-func TestSRC_URI_Resolve_GitHub(t *testing.T) {
-	input := "mirror://github/owner/pkg/pkg-1.0.tar.gz"
-	entries, err := ResolveSRCURI(input)
-	if err != nil {
-		t.Fatalf("ResolveSRCURI() error: %v", err)
+func TestResolveMirror(t *testing.T) {
+	tests := []struct {
+		name string
+		uri  string
+		want string // expected resolved URL when wantErr is false
+		wantErr bool
+	}{
+		{
+			// guru thirdpartymirrors: npm → https://registry.npmjs.org/
+			name: "npm",
+			uri:  "mirror://npm/pkg/pkg-1.0.0.tgz",
+			want: "https://registry.npmjs.org/pkg/pkg-1.0.0.tgz",
+		},
+		{
+			// PyPI source layout: packages/source/<letter>/<name>/<file>.
+			// Verified: files.pythonhosted.org/packages/source/r/requests/
+			// requests-2.28.1.tar.gz serves the tarball (200); the hash-less
+			// packages/r/... layout 404s.
+			name: "pypi_source_path",
+			uri:  "mirror://pypi/r/requests/requests-2.28.1.tar.gz",
+			want: "https://files.pythonhosted.org/packages/source/r/requests/requests-2.28.1.tar.gz",
+		},
+		{
+			// kernel.org pub tree: verified 200 for
+			// https://www.kernel.org/pub/linux/kernel/v6.x/linux-6.1.tar.xz
+			name: "kernel",
+			uri:  "mirror://kernel/linux/kernel/v6.x/linux-6.1.tar.xz",
+			want: "https://www.kernel.org/pub/linux/kernel/v6.x/linux-6.1.tar.xz",
+		},
+		{
+			// sourceforge is not defined in any current repository's
+			// thirdpartymirrors and the legacy URL layout could not be
+			// verified — error instead of guessing.
+			name:    "sourceforge_unverifiable",
+			uri:     "mirror://sourceforge/myproject/myproject-1.0.tar.gz",
+			wantErr: true,
+		},
+		{
+			name:    "unknown_scheme",
+			uri:     "mirror://custom/path/to/file.tar.gz",
+			wantErr: true,
+		},
+		{
+			name: "plain_url_passthrough",
+			uri:  "https://example.com/pkg-1.0.tar.gz",
+			want: "https://example.com/pkg-1.0.tar.gz",
+		},
 	}
-	// mirror://github/ is not explicitly handled, should strip the mirror:// prefix
-	if len(entries) != 1 {
-		t.Fatalf("expected 1 entry, got %d", len(entries))
-	}
-	want := "github/owner/pkg/pkg-1.0.tar.gz"
-	if entries[0] != want {
-		t.Errorf("= %q, want %q", entries[0], want)
-	}
-}
-
-// ---- TestSRC_URI_Resolve_PyPI: mirror://pypi/ → https://files.pythonhosted.org/ ----
-
-func TestSRC_URI_Resolve_PyPI(t *testing.T) {
-	input := "mirror://pypi/requests/requests-2.28.0.tar.gz"
-	entries, err := ResolveSRCURI(input)
-	if err != nil {
-		t.Fatalf("ResolveSRCURI() error: %v", err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("expected 1 entry, got %d", len(entries))
-	}
-	want := "https://files.pythonhosted.org/packages/requests/requests-2.28.0.tar.gz"
-	if entries[0] != want {
-		t.Errorf("= %q, want %q", entries[0], want)
-	}
-}
-
-// ---- TestSRC_URI_Resolve_SourceForge: mirror://sourceforge/ → downloads.sourceforge.net ----
-
-func TestSRC_URI_Resolve_SourceForge(t *testing.T) {
-	input := "mirror://sourceforge/myproject/files/myproject-1.0.tar.gz"
-	entries, err := ResolveSRCURI(input)
-	if err != nil {
-		t.Fatalf("ResolveSRCURI() error: %v", err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("expected 1 entry, got %d", len(entries))
-	}
-	want := "https://downloads.sourceforge.net/project/myproject/files/myproject-1.0.tar.gz"
-	if entries[0] != want {
-		t.Errorf("= %q, want %q", entries[0], want)
-	}
-}
-
-// ---- TestSRC_URI_Resolve_Kernel: mirror://kernel/ → kernel.org ----
-
-func TestSRC_URI_Resolve_Kernel(t *testing.T) {
-	input := "mirror://kernel/pub/linux/kernel/v6.x/linux-6.1.0.tar.xz"
-	entries, err := ResolveSRCURI(input)
-	if err != nil {
-		t.Fatalf("ResolveSRCURI() error: %v", err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("expected 1 entry, got %d", len(entries))
-	}
-	want := "https://kernel.org/pub/linux/kernel/v6.x/linux-6.1.0.tar.xz"
-	if entries[0] != want {
-		t.Errorf("= %q, want %q", entries[0], want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := resolveMirror(tt.uri)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("resolveMirror(%q) = %q, want error", tt.uri, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveMirror(%q) error: %v", tt.uri, err)
+			}
+			if got != tt.want {
+				t.Errorf("resolveMirror(%q) = %q, want %q", tt.uri, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -158,9 +161,9 @@ func TestSRC_URI_Resolve_Kernel(t *testing.T) {
 
 func TestSRC_URI_Resolve_NoMirror(t *testing.T) {
 	input := "https://example.com/pkg-1.0.tar.gz"
-	entries, err := ResolveSRCURI(input)
+	entries, err := ResolveSRCURIWithVars(input, nil)
 	if err != nil {
-		t.Fatalf("ResolveSRCURI() error: %v", err)
+		t.Fatalf("ResolveSRCURIWithVars() error: %v", err)
 	}
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 entry, got %d", len(entries))
@@ -173,9 +176,9 @@ func TestSRC_URI_Resolve_NoMirror(t *testing.T) {
 // ---- TestSRC_URI_Resolve_Empty: returns nil for empty input ----
 
 func TestSRC_URI_Resolve_Empty(t *testing.T) {
-	entries, err := ResolveSRCURI("")
+	entries, err := ResolveSRCURIWithVars("", nil)
 	if err != nil {
-		t.Fatalf("ResolveSRCURI(\"\") error: %v", err)
+		t.Fatalf("ResolveSRCURIWithVars(\"\", nil) error: %v", err)
 	}
 	if entries != nil {
 		t.Errorf("expected nil, got %v", entries)
@@ -186,16 +189,16 @@ func TestSRC_URI_Resolve_Empty(t *testing.T) {
 
 func TestSRC_URI_Resolve_MixedMirror(t *testing.T) {
 	input := "mirror://npm/foo/foo-1.0.tgz mirror://pypi/bar/bar-2.0.tar.gz https://example.com/baz.tar.gz"
-	entries, err := ResolveSRCURI(input)
+	entries, err := ResolveSRCURIWithVars(input, nil)
 	if err != nil {
-		t.Fatalf("ResolveSRCURI() error: %v", err)
+		t.Fatalf("ResolveSRCURIWithVars() error: %v", err)
 	}
 	if len(entries) != 3 {
 		t.Fatalf("expected 3 entries, got %d: %v", len(entries), entries)
 	}
 	expected := []string{
 		"https://registry.npmjs.org/foo/foo-1.0.tgz",
-		"https://files.pythonhosted.org/packages/bar/bar-2.0.tar.gz",
+		"https://files.pythonhosted.org/packages/source/bar/bar-2.0.tar.gz",
 		"https://example.com/baz.tar.gz",
 	}
 	for i, got := range entries {
@@ -288,9 +291,9 @@ func TestSRC_URI_Resolve_NpmDistfile_NotNpm(t *testing.T) {
 // ---- TestSRC_URI_Resolve_NonMirror: plain URL passthrough ----
 
 func TestSRC_URI_Resolve_NonMirror(t *testing.T) {
-	entries, err := ResolveSRCURI("https://github.com/owner/repo/releases/download/v1.0/repo-1.0.tar.gz")
+	entries, err := ResolveSRCURIWithVars("https://github.com/owner/repo/releases/download/v1.0/repo-1.0.tar.gz", nil)
 	if err != nil {
-		t.Fatalf("ResolveSRCURI() error: %v", err)
+		t.Fatalf("ResolveSRCURIWithVars() error: %v", err)
 	}
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 entry, got %d", len(entries))
@@ -305,61 +308,16 @@ func TestSRC_URI_Resolve_NonMirror(t *testing.T) {
 
 func TestSRC_URI_Resolve_WhitespaceHandling(t *testing.T) {
 	input := "  mirror://npm/foo/foo-1.0.tgz    mirror://pypi/bar/bar-2.0.tar.gz  "
-	entries, err := ResolveSRCURI(input)
+	entries, err := ResolveSRCURIWithVars(input, nil)
 	if err != nil {
-		t.Fatalf("ResolveSRCURI() error: %v", err)
+		t.Fatalf("ResolveSRCURIWithVars() error: %v", err)
 	}
 	if len(entries) != 2 {
 		t.Fatalf("expected 2 entries, got %d: %v", len(entries), entries)
 	}
 }
 
-// ---- TestSRC_URI_Resolve_SourceForgePath: complex sourceforge path ----
 
-func TestSRC_URI_Resolve_SourceForgePath(t *testing.T) {
-	input := "mirror://sourceforge/ffmpeg-benchmark/ffmpeg-benchmark-0.1.0.tar.gz"
-	entries, err := ResolveSRCURI(input)
-	if err != nil {
-		t.Fatalf("ResolveSRCURI() error: %v", err)
-	}
-	want := "https://downloads.sourceforge.net/project/ffmpeg-benchmark/ffmpeg-benchmark-0.1.0.tar.gz"
-	if len(entries) != 1 || entries[0] != want {
-		t.Errorf("= %q, want %q", entries[0], want)
-	}
-}
-
-// ---- TestSRCURIVars: convenience wrapper ----
-
-func TestSRCURIVars(t *testing.T) {
-	info := &EbuildInfo{
-		Pkg:     "pkg",
-		PVVal:   "1.0",
-		SRC_URI: "mirror://npm/${PN}/${PN}-${PV}.tgz",
-	}
-	pe := &atom.ParsedEbuild{PN: "pkg", PV: "1.0", P: "pkg-1.0", PF: "pkg-1.0", Category: "cat"}
-	vars := BuildVariableMap(info.SRC_URI, pe)
-
-	result, err := SRCURIVars(info.SRC_URI, vars)
-	if err != nil {
-		t.Fatalf("SRCURIVars() error: %v", err)
-	}
-	want := "https://registry.npmjs.org/pkg/pkg-1.0.tgz"
-	if result != want {
-		t.Errorf("= %q, want %q", result, want)
-	}
-}
-
-// ---- TestSRCURIVars_EmptyVars: empty input ----
-
-func TestSRCURIVars_EmptyVars(t *testing.T) {
-	result, err := SRCURIVars("", nil)
-	if err != nil {
-		t.Fatalf("SRCURIVars(\"\", nil) error: %v", err)
-	}
-	if result != "" {
-		t.Errorf("= %q, want empty", result)
-	}
-}
 
 // ---- TestVariableResolution_Nested: ${MY_VAR="${OTHER}-suffix"} ----
 
@@ -386,14 +344,14 @@ SRC_URI="mirror://npm/${MY_PN}/${MY_PN}-${PV}.tgz"`,
 	}
 	pe := &atom.ParsedEbuild{PN: "my-tool", PV: "1.0", P: "my-tool-1.0", PF: "my-tool-1.0", Category: "cat"}
 	vars = BuildVariableMap(info.SRC_URI, pe)
-	result, err := SRCURIVars(info.SRC_URI, vars)
+	entries, err := ResolveSRCURIWithVars(info.SRC_URI, vars)
 	if err != nil {
-		t.Fatalf("SRCURIVars() error: %v", err)
+		t.Fatalf("ResolveSRCURIWithVars() error: %v", err)
 	}
 	// MY_PN should be "my-1.0" and should be used in SRC_URI
 	want = "https://registry.npmjs.org/my-1.0/my-1.0-1.0.tgz"
-	if result != want {
-		t.Errorf("= %q, want %q", result, want)
+	if len(entries) != 1 || entries[0] != want {
+		t.Errorf("= %v, want [%q]", entries, want)
 	}
 }
 
@@ -419,15 +377,15 @@ func TestVariableResolution_BashManip(t *testing.T) {
 	}
 	pe := &atom.ParsedEbuild{PN: "my-pkg", PV: "1.2.3", P: "my-pkg-1.2.3", PF: "my-pkg-1.2.3", Category: "cat"}
 	vars = BuildVariableMap(info.SRC_URI, pe)
-	result2, err := SRCURIVars(info.SRC_URI, vars)
+	entries2, err := ResolveSRCURIWithVars(info.SRC_URI, vars)
 	if err != nil {
-		t.Fatalf("SRCURIVars() error: %v", err)
+		t.Fatalf("ResolveSRCURIWithVars() error: %v", err)
 	}
 	// PN is "my-pkg", no dots to replace → "my-pkg"
 	// PV is "1.2.3", dots replaced → "1_2_3"
 	want2 := "https://registry.npmjs.org/my-pkg/my-pkg-1_2_3.tgz"
-	if result2 != want2 {
-		t.Errorf("= %q, want %q", result2, want2)
+	if len(entries2) != 1 || entries2[0] != want2 {
+		t.Errorf("= %v, want [%q]", entries2, want2)
 	}
 }
 
@@ -514,37 +472,40 @@ EAPI=8`
 	}
 }
 
-// ---- TestResolveMirror_Generic: generic mirror passthrough ----
 
-func TestResolveMirror_Generic(t *testing.T) {
-	uri := "mirror://custom/path/to/file.tar.gz"
-	resolved, err := resolveMirror(uri)
-	if err != nil {
-		t.Fatalf("resolveMirror() error: %v", err)
-	}
-	// Generic mirrors strip the mirror:// prefix
-	want := "custom/path/to/file.tar.gz"
-	if resolved != want {
-		t.Errorf("= %q, want %q", resolved, want)
-	}
-}
 
 // ---- TestSplitSRCURI: splits multi-entry SRC_URI ----
 
 func TestSplitSRCURI(t *testing.T) {
 	tests := []struct {
+		name    string
 		input   string
 		wantLen int
 	}{
-		{"mirror://npm/pkg/pkg-1.0.tgz", 1},
-		{"mirror://npm/a/a.tgz mirror://npm/b/b.tgz", 2},
-		{"https://example.com/a.tar.gz https://example.com/b.tar.gz",
+		{"single", "mirror://npm/pkg/pkg-1.0.tgz", 1},
+		{"two_entries", "mirror://npm/a/a.tgz mirror://npm/b/b.tgz", 2},
+		{"https_pair",
+			"https://example.com/a.tar.gz https://example.com/b.tar.gz",
 			2},
-		{"  mirror://npm/pkg/pkg-1.0.tgz  ", 1},
+		{"whitespace", "  mirror://npm/pkg/pkg-1.0.tgz  ", 1},
+		{
+			// Backslash-backslash-n is not an ebuild URI separator; it must
+			// survive inside the token (plan 44: the old ReplaceAll targeted
+			// a sequence that appears in no real ebuild).
+			name:    "literal_backslash_n_not_a_separator",
+			input:   `https://example.com/a\\nb.tar.gz https://example.com/b.tar.gz`,
+			wantLen: 2,
+		},
+		{
+			// Backslash-newline continuations ARE joined.
+			name:    "backslash_newline_continuation",
+			input:   "mirror://npm/a/a.tgz \\\n\tmirror://npm/b/b.tgz",
+			wantLen: 2,
+		},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			entries := splitSRCURI(tt.input)
 			if len(entries) != tt.wantLen {
 				t.Errorf("splitSRCURI(%q) returned %d entries, want %d: %v", tt.input, len(entries), tt.wantLen, entries)

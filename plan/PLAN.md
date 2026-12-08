@@ -59,9 +59,14 @@ deletions land.
       `sha256:` digest, `--clobber` on mismatch, `clobber` param deleted), `-R owner/repo`
       on every release method, dead exports (`DownloadSourceTarball`, `GetTagCommit`)
       deleted; `GetLatestTag` kept (providers caller).
-- [ ] `44-PLAN-EBUILD-PARSER-UNIFICATION.md` — `internal/ebuild` +
-      `internal/upstream`: kill the three ebuild-info parsers and the
-      second variable map; fix `splitSRCURI` + `mirror://` mappings
+- [x] `44-PLAN-EBUILD-PARSER-UNIFICATION.md` — ✅ done: `ebuild.ParseEbuildFromFile`
+      is the one parser — `ebuild info` subprocess, `parseInfoOutput`, and the
+      upstream `extractVar`/`expandVar`/`npmVarMap` copies deleted;
+      DEPEND/RDEPEND/BDEPEND expansion moved into the shared parser;
+      `splitSRCURI` drops the dead `\\n` replace; `resolveMirror` fixed
+      (pypi → `packages/source/…`, kernel → `www.kernel.org/pub/`) and errors
+      on unverifiable schemes; dead exports (`SRCURIVars`, `ResolveSRCURI`)
+      deleted; `-528/+204` lines
 - [ ] `45-PLAN-PREPARE-HARDENING.md` — `internal/prepare` + bump:
       gh-copy deletion, distdir hard-error, sandbox whitelist, `.bak`
       clobber guard, single-bump rollback, AGENTS.md manifest-rule

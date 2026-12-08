@@ -813,7 +813,7 @@ func TestExtractNpmNameFromSRCURI_DirectRegistry(t *testing.T) {
 	content := `MY_NPM_SCOPE="@earendil-works"
 SRC_URI="https://registry.npmjs.org/${MY_NPM_SCOPE}/${PN}/-/${P}.tgz -> ${P}.tgz"
 `
-	got := extractNpmNameFromSRCURI("", content, "pi-coding-agent")
+	got := extractNpmNameFromSRCURI(&ebuild.EbuildInfo{Raw: content, Pkg: "pi-coding-agent"})
 	if got != "@earendil-works/pi-coding-agent" {
 		t.Fatalf("extractNpmNameFromSRCURI(direct) = %q, want %q", got, "@earendil-works/pi-coding-agent")
 	}

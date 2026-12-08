@@ -1,160 +1,22 @@
 package ebuild
 
 import (
-	"bufio"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"bennypowers.dev/larry/internal/atom"
 )
 
-var (
-	// keyLineRe matches lines like "KEY="value"" from ebuild info output.
-	keyLineRe = regexp.MustCompile(`^([A-Z_]+)=(.*)$`)
-)
-
-// ParseEbuildInfo runs `ebuild <path> info` and parses the output into EbuildInfo.
-func ParseEbuildInfo(path string) (*EbuildInfo, error) {
-	if path == "" {
-		return nil, fmt.Errorf("ebuild path is empty")
-	}
-
-	// Check file exists before invoking ebuild
-	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("ebuild file does not exist: %w", err)
-	}
-
-	cmd := exec.Command("ebuild", path, "info")
-	var out, stderr strings.Builder
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		// ebuild info may exit non-zero; fall through to file-based parsing.
-		_ = err
-	}
-
-	info, _ := parseInfoOutput(path, out.String())
-
-	// Always fall back to direct file parsing to get accurate SRC_URI, HOMEPAGE,
-	// INHERIT, and Raw content. ebuid info often produces truncated/malformed
-	// SRC_URI for multi-line URIs (e.g., SRC_URI="\"\"\").
-	fileInfo, err := ParseEbuildFromFile(path)
-	if err != nil {
-		return info, nil
-	}
-
-	// Merge: ebuild info fields take priority for PN/PV, but file parsing
-	// provides accurate SRC_URI, HOMEPAGE, INHERIT, and Raw content.
-	if info != nil && (info.Category != "" || info.Pkg != "") {
-		// Use ebuild info Category/PV if valid
-		if fileInfo.Category == "" {
-			fileInfo.Category = info.Category
-		}
-		if fileInfo.PVVal == "" {
-			fileInfo.PVVal = info.PVVal
-		}
-	}
-
-	return fileInfo, nil
-}
-
-// parseInfoOutput parses the text output of `ebuild <path> info` into EbuildInfo.
-func parseInfoOutput(path string, raw string) (*EbuildInfo, error) {
-	info := &EbuildInfo{
-		Path: path,
-	}
-
-	scanner := bufio.NewScanner(strings.NewReader(raw))
-	for scanner.Scan() {
-		line := scanner.Text()
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-
-		// Match KEY=value pattern
-		matches := keyLineRe.FindStringSubmatch(trimmed)
-		if matches == nil {
-			continue
-		}
-
-		key := matches[1]
-		value := matches[2]
-
-		switch key {
-		case "CATEGORY":
-			info.Category = unquote(value)
-		case "PN":
-			info.Pkg = unquote(value)
-		case "PV":
-			info.PVVal = unquote(value)
-		case "P":
-			info.PVal = unquote(value)
-		case "SRC_URI":
-			info.SRC_URI = unquote(value)
-		case "DEPEND":
-			info.DEPEND = unquote(value)
-		case "RDEPEND":
-			info.RDEPEND = unquote(value)
-		case "HOMEPAGE":
-			info.HOMEPAGE = unquote(value)
-		case "INHERITED":
-			info.Inherit = parseInherited(value)
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("scanning ebuild info output: %w", err)
-	}
-
-	return info, nil
-}
-
-// unquote removes surrounding quotes (double or single) from a string.
-// It also trims whitespace from the inner content.
-func unquote(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) >= 2 {
-		if s[0] == '"' && s[len(s)-1] == '"' {
-			return strings.TrimSpace(s[1 : len(s)-1])
-		}
-		// Single quote: byte value 39
-		if s[0] == byte(39) && s[len(s)-1] == byte(39) {
-			return strings.TrimSpace(s[1 : len(s)-1])
-		}
-	}
-	return s
-}
-
-// parseInherited splits the INHERITED value into a slice of eclass names.
-// Values are unquoted first.
-func parseInherited(raw string) []string {
-	// Unquote first
-	unquoted := unquote(raw)
-	names := strings.Fields(unquoted)
-	if len(names) == 0 {
-		return nil
-	}
-	return names
-}
-
-// MustParseEbuildInfo calls ParseEbuildInfo and panics on error.
-// Useful in tests where a valid ebuild path is guaranteed.
-func MustParseEbuildInfo(path string) *EbuildInfo {
-	info, err := ParseEbuildInfo(path)
-	if err != nil {
-		panic(fmt.Sprintf("MustParseEbuildInfo(%q): %v", path, err))
-	}
-	return info
-}
-
-// ParseEbuildFromFile parses an ebuild file directly, without invoking ebuild info.
-// This is used as a fallback when ebuild info doesn't produce useful output.
+// ParseEbuildFromFile is the single ebuild parser (plan 44): PN/PV/Category
+// come from the filename via atom.ParseEbuildPath (the filename is the source
+// of truth per AGENTS.md), everything else from the file content. No
+// `ebuild info` subprocess — its output truncated multi-line SRC_URI values
+// and forced merge logic that existed only to paper over that.
+//
+// DEPEND/RDEPEND/BDEPEND are extracted and ${…}-expanded with the shared
+// whole-file variable map (BuildVariableMap + ExpandVariables).
 func ParseEbuildFromFile(path string) (*EbuildInfo, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -166,9 +28,12 @@ func ParseEbuildFromFile(path string) (*EbuildInfo, error) {
 		Path:     path,
 		SRC_URI:  ExtractVar(content, "SRC_URI"),
 		HOMEPAGE: ExtractVar(content, "HOMEPAGE"),
+		DEPEND:   ExtractVar(content, "DEPEND"),
+		RDEPEND:  ExtractVar(content, "RDEPEND"),
+		BDEPEND:  ExtractVar(content, "BDEPEND"),
 	}
 
-	// Derive category and PN from path
+	// Derive category from path
 	pe, err := atom.ParseEbuildPath(path)
 	if err == nil {
 		info.Category = pe.Category
@@ -191,15 +56,34 @@ func ParseEbuildFromFile(path string) (*EbuildInfo, error) {
 		info.PVVal = pe.PV
 	}
 
-	// Extract P if present
+	// Extract P from file, or derive PN-PV
 	if p := ExtractVar(content, "P"); p != "" {
 		info.PVal = p
+	} else if info.Pkg != "" && info.PVVal != "" {
+		info.PVal = info.Pkg + "-" + info.PVVal
 	}
 
-	// Extract INHERIT
-	info.Inherit = extractInherit(content)
+	info.Inherit = ParseInherit(content)
 	info.InheritRaw = extractInheritRaw(content)
 	info.Raw = content
+
+	// Expand shell variables in DEPEND/RDEPEND/BDEPEND with the shared
+	// whole-file variable map so cross-references (RDEPEND="${DEPEND}") and
+	// core vars (${PN}, ${PV}) resolve. Only these fields are expanded —
+	// SRC_URI has its own expansion path (ParseSrcUri + BuildVariableMap).
+	vars := BuildVariableMap(content, pe)
+	if _, ok := vars["PN"]; !ok && info.Pkg != "" {
+		vars["PN"] = info.Pkg
+		if _, ok := vars["P"]; !ok && info.PVVal != "" {
+			vars["P"] = info.Pkg + "-" + info.PVVal
+		}
+	}
+	if _, ok := vars["PV"]; !ok && info.PVVal != "" {
+		vars["PV"] = info.PVVal
+	}
+	info.DEPEND = ExpandVariables(info.DEPEND, vars)
+	info.RDEPEND = ExpandVariables(info.RDEPEND, vars)
+	info.BDEPEND = ExpandVariables(info.BDEPEND, vars)
 
 	return info, nil
 }
@@ -254,18 +138,6 @@ func ExtractVar(content, name string) string {
 		}
 	}
 	return ""
-}
-
-// extractInherit extracts the inherit line from ebuild content.
-func extractInherit(content string) []string {
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "inherit ") {
-			rest := strings.TrimSpace(line[len("inherit "):])
-			return strings.Fields(rest)
-		}
-	}
-	return nil
 }
 
 // extractInheritRaw extracts the raw inherit line content (after "inherit ").

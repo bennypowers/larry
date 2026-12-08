@@ -379,13 +379,9 @@ func BuildVariableMap(raw string, pe *atom.ParsedEbuild) VariableMap {
 	return vars
 }
 
-// ResolveSRCURI resolves a SRC_URI string, expanding variables and rewriting mirror:// schemes.
-func ResolveSRCURI(uri string) ([]string, error) {
-	return ResolveSRCURIWithVars(uri, nil)
-}
-
 // ResolveSRCURIWithVars resolves a SRC_URI string with a custom variable map.
-// It handles mirror://npm/, mirror://pypi/, and other mirror schemes.
+// It handles mirror://npm/, mirror://pypi/, and mirror://kernel/; other
+// mirror schemes are an error (a guessed URL would 404 silently).
 // Pure variable assignments (MY_P="...", etc.) are stripped before URI resolution.
 func ResolveSRCURIWithVars(uri string, vars VariableMap) ([]string, error) {
 	if uri == "" {
@@ -477,13 +473,21 @@ func isPureAssignment(entry string) bool {
 }
 
 // splitSRCURI splits a SRC_URI string into individual URI entries.
+// Backslash-newline continuations are joined; literal backslash sequences
+// are NOT separators — no real ebuild uses them in a SRC_URI (plan 44).
 func splitSRCURI(uri string) []string {
 	uri = strings.ReplaceAll(uri, "\\\n", " ")
-	uri = strings.ReplaceAll(uri, "\\\\n", " ")
 	return strings.Fields(uri)
 }
 
-// resolveMirror resolves a mirror:// URI entry.
+// resolveMirror resolves a mirror:// URI entry. Schemes not defined here
+// return an error rather than a guessed URL: a wrong mirror URL 404s
+// silently downstream (plan 44). Verified mappings:
+//
+//   - npm:    the guru repo's thirdpartymirrors defines npm → https://registry.npmjs.org/
+//   - pypi:   the PyPI source layout is packages/source/<letter>/<name>/<file>
+//             (files.pythonhosted.org/packages/<letter>/... 404s)
+//   - kernel: kernel.org serves its tarballs under /pub/
 func resolveMirror(uri string) (string, error) {
 	if !strings.HasPrefix(uri, "mirror://") {
 		return uri, nil
@@ -491,32 +495,16 @@ func resolveMirror(uri string) (string, error) {
 
 	rest := strings.TrimPrefix(uri, "mirror://")
 
-	if strings.HasPrefix(rest, "npm/") {
+	switch {
+	case strings.HasPrefix(rest, "npm/"):
 		return "https://registry.npmjs.org/" + strings.TrimPrefix(rest, "npm/"), nil
-	}
-	if strings.HasPrefix(rest, "pypi/") {
-		return "https://files.pythonhosted.org/packages/" + strings.TrimPrefix(rest, "pypi/"), nil
-	}
-	if strings.HasPrefix(rest, "sourceforge/") {
-		return "https://downloads.sourceforge.net/project/" + strings.TrimPrefix(rest, "sourceforge/"), nil
-	}
-	if strings.HasPrefix(rest, "kernel/") {
-		return "https://kernel.org/" + strings.TrimPrefix(rest, "kernel/"), nil
+	case strings.HasPrefix(rest, "pypi/"):
+		return "https://files.pythonhosted.org/packages/source/" + strings.TrimPrefix(rest, "pypi/"), nil
+	case strings.HasPrefix(rest, "kernel/"):
+		return "https://www.kernel.org/pub/" + strings.TrimPrefix(rest, "kernel/"), nil
 	}
 
-	return rest, nil
-}
-
-// SRCURIVars expands a SRC_URI value and returns the expanded string.
-func SRCURIVars(uri string, vars VariableMap) (string, error) {
-	entries, err := ResolveSRCURIWithVars(uri, vars)
-	if err != nil {
-		return "", err
-	}
-	if len(entries) == 0 {
-		return "", nil
-	}
-	return strings.Join(entries, " "), nil
+	return "", fmt.Errorf("unsupported mirror scheme in %q", uri)
 }
 
 // IsNpmRegistryURL reports whether a variable-expanded SRC_URI entry URL

@@ -49,7 +49,7 @@ func TestPortageQ_ValidateTools(t *testing.T) {
 
 // ---- TestPortageQ_EnvVar_PN: envvar resolves tree-level variables ----
 // NOTE: PN/PV/P are ebuild-level variables and cannot be resolved via EnvVar alone.
-// They require a full tree context via EnvVarForPkg, or are resolved via ParseEbuildInfo.
+// They require a full tree context via EnvVarForPkg, or are resolved via ParseEbuildFromFile.
 // Here we test with DISTDIR to verify the EnvVar path works.
 
 func TestPortageQ_EnvVar_PN(t *testing.T) {
@@ -131,7 +131,7 @@ SRC_URI="https://example.com/pkg-1.0.tar.gz"
 	}
 
 	// With EBUILD set but no PORTDIR, portageq cannot resolve ebuild-level vars
-	// — this is the expected behavior; ParseEbuildInfo handles this path instead
+	// — this is the expected behavior; ParseEbuildFromFile handles this path instead
 	_, err := q.EnvVarForPkg("", ebuildPath, "PN")
 	if err == nil {
 		t.Skip("portageq unexpectedly resolved ebuild-level var (tree may be configured)")
