@@ -1,7 +1,9 @@
 package test
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -698,5 +700,55 @@ func TestTestLocal_PretendPrintsCommand(t *testing.T) {
 	outOutput := string(outBuf)
 	if !strings.Contains(outOutput, "  ebuild "+ebuildPath+" clean fetch") {
 		t.Errorf("missing ebuild command line in stdout. Output:\n%s", outOutput)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Plan 47 T1 — banner/summary spacing goes to the configured writer,
+// never bare os.Stdout.
+// ---------------------------------------------------------------------------
+
+func TestLocalWithConfig_SpacingGoesToConfiguredWriter(t *testing.T) {
+	tmpDir := t.TempDir()
+	ebuildPath := filepath.Join(tmpDir, "javy-9.1.0.ebuild")
+	if err := os.WriteFile(ebuildPath, []byte("EAPI=8\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var outBuf, errBuf []byte
+	log := newTestLogger(t, &outBuf, &errBuf)
+
+	var buf bytes.Buffer
+	runner := &localStubRunner{}
+	cfg := &TestLocalConfig{
+		Phases: []string{"clean", "fetch"},
+		Log:    log,
+		Cfg:    &config.Config{},
+		Stdout: &buf,
+	}
+
+	// Prove os.Stdout is untouched.
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+
+	err = TestLocalWithConfig(ebuildPath, nil, runner, false, cfg)
+
+	_ = w.Close()
+	os.Stdout = origStdout
+	leaked, _ := io.ReadAll(r)
+
+	if err != nil {
+		t.Fatalf("TestLocalWithConfig failed: %v", err)
+	}
+	if len(leaked) != 0 {
+		t.Errorf("spacing leaked to os.Stdout: %q", leaked)
+	}
+	// Success path: blank line after banner + blank line before summary.
+	if got := buf.String(); got != "\n\n" {
+		t.Errorf("configured writer = %q, want %q", got, "\n\n")
 	}
 }

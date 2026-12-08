@@ -21,6 +21,15 @@ type ContainerConfig struct {
 	ImageName string       // --image flag (empty = default "larry-test")
 	UseFlags  string       // --use flag (comma or space separated; passed to the container as USE)
 	Progress  ProgressFunc // optional progress sink
+	Stdout    io.Writer    // user-facing output (nil = os.Stdout)
+}
+
+// stdout returns the configured user-facing writer, defaulting to os.Stdout.
+func (cfg *ContainerConfig) stdout() io.Writer {
+	if cfg == nil || cfg.Stdout == nil {
+		return os.Stdout
+	}
+	return cfg.Stdout
 }
 
 // ResolveImageName returns the container image name, applying the default.
@@ -132,7 +141,7 @@ func runContainerEmerge(ebuildPath string, cfg *ContainerConfig, runner CmdRunne
 	cmdStr := "podman " + strings.Join(args, " ")
 
 	if pretend {
-		fmt.Printf("Would run: %s\n", cmdStr)
+		_, _ = fmt.Fprintf(cfg.stdout(), "Would run: %s\n", cmdStr)
 		return nil
 	}
 
@@ -400,16 +409,19 @@ func EnsureImage(imageName, overlay string, force bool, runner CmdRunner, progre
 // force is false) it prints a no-op status and exits 0; otherwise it
 // rebuilds. Pretend mode prints the would-be action without any podman
 // calls (D4).
-func SyncImage(imageName, overlay string, force, pretend bool, runner CmdRunner, progress ProgressFunc) error {
+func SyncImage(imageName, overlay string, force, pretend bool, runner CmdRunner, progress ProgressFunc, out io.Writer) error {
 	if runner == nil {
 		runner = defaultContainerRunner()
+	}
+	if out == nil {
+		out = os.Stdout
 	}
 	containerfile := findContainerfile(overlay)
 	if pretend {
 		if containerfile == "" {
-			fmt.Printf("Would ensure image %s (no Containerfile.larry-test found: %s)\n", imageName, containerfileSearchHint())
+			_, _ = fmt.Fprintf(out, "Would ensure image %s (no Containerfile.larry-test found: %s)\n", imageName, containerfileSearchHint())
 		} else {
-			fmt.Printf("Would ensure image %s from %s (rebuild if absent or older than 24h)\n", imageName, containerfile)
+			_, _ = fmt.Fprintf(out, "Would ensure image %s from %s (rebuild if absent or older than 24h)\n", imageName, containerfile)
 		}
 		return nil
 	}
@@ -419,7 +431,7 @@ func SyncImage(imageName, overlay string, force, pretend bool, runner CmdRunner,
 			return err
 		}
 		if fresh {
-			fmt.Printf("image %s is %s old — up to date (use --force to update now)\n", imageName, humanAge(age))
+			_, _ = fmt.Fprintf(out, "image %s is %s old — up to date (use --force to update now)\n", imageName, humanAge(age))
 			return nil
 		}
 	}
@@ -469,14 +481,15 @@ func TestContainer(ebuildPath string, cfg *ContainerConfig, runner CmdRunner, pr
 			return fmt.Errorf("parsing ebuild path: %w", err)
 		}
 		atomTarget := "=" + pe.Category + "/" + pe.PF
-		fmt.Printf("Would run: podman run --rm --device /dev/kfd --device /dev/dri --group-add video \\\n")
-		fmt.Printf("  -v %s:/var/db/repos/%s:ro \\\n", cfg.Overlay, resolveRepoName(cfg.Overlay))
-		fmt.Printf("  -v %s/distfiles:/var/cache/distfiles \\\n", cacheDir)
-		fmt.Printf("  -v %s/binpkgs:/var/cache/binpkgs \\\n", cacheDir)
+		out := cfg.stdout()
+		_, _ = fmt.Fprintf(out, "Would run: podman run --rm --device /dev/kfd --device /dev/dri --group-add video \\\n")
+		_, _ = fmt.Fprintf(out, "  -v %s:/var/db/repos/%s:ro \\\n", cfg.Overlay, resolveRepoName(cfg.Overlay))
+		_, _ = fmt.Fprintf(out, "  -v %s/distfiles:/var/cache/distfiles \\\n", cacheDir)
+		_, _ = fmt.Fprintf(out, "  -v %s/binpkgs:/var/cache/binpkgs \\\n", cacheDir)
 		if useEnv := getUseEnvArgs(cfg); useEnv != nil {
-			fmt.Printf("  %s %s \\\n", useEnv[0], useEnv[1])
+			_, _ = fmt.Fprintf(out, "  %s %s \\\n", useEnv[0], useEnv[1])
 		}
-		fmt.Printf("  %s emerge -1 --verbose --autounmask=y --autounmask-write=y --pretend %s\n", imageName, atomTarget)
+		_, _ = fmt.Fprintf(out, "  %s emerge -1 --verbose --autounmask=y --autounmask-write=y --pretend %s\n", imageName, atomTarget)
 		return nil
 	}
 

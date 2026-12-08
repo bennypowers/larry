@@ -3,6 +3,7 @@ package test
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -171,6 +172,15 @@ type TestLocalConfig struct {
 	Cfg           *config.Config // full config (for ResolveDistdir, etc.)
 	Log           *output.Logger // logger (may be nil — TestLocal creates a default)
 	Progress      ProgressFunc   // optional progress sink
+	Stdout        io.Writer      // user-facing output (nil = os.Stdout)
+}
+
+// stdout returns the configured user-facing writer, defaulting to os.Stdout.
+func (cfg *TestLocalConfig) stdout() io.Writer {
+	if cfg == nil || cfg.Stdout == nil {
+		return os.Stdout
+	}
+	return cfg.Stdout
 }
 
 // ---------------------------------------------------------------------------
@@ -259,7 +269,7 @@ func TestLocalWithConfig(ebuildPath string, phases []string, runner CmdRunner, p
 	log.Msg("Package: %s", pkgName)
 	log.Msg("Ebuild:  %s", resolved)
 	log.Msg("Phases:  %s", strings.Join(phases, " "))
-	fmt.Println() // blank line after banner
+	_, _ = fmt.Fprintln(cfg.stdout()) // blank line after banner
 
 	// ebuild runs every phase in one process, so the checklist is the planned
 	// phase list; it is marked done or failed as a whole.
@@ -310,7 +320,7 @@ func TestLocalWithConfig(ebuildPath string, phases []string, runner CmdRunner, p
 		// Wrap in ExitError for exit code propagation.
 		err = &ExitError{Code: exitCode, Err: err}
 		// Failure summary (script L810–813).
-		fmt.Println() // blank line before summary
+		_, _ = fmt.Fprintln(cfg.stdout()) // blank line before summary
 		log.Error("Failed: %s (%s)", pkgName, strings.Join(phases, " "))
 		log.Error("Exit code: %d", exitCode)
 		reportProgress(cfg.Progress, ProgressEvent{Kind: ProgressError, Err: err})
@@ -318,7 +328,7 @@ func TestLocalWithConfig(ebuildPath string, phases []string, runner CmdRunner, p
 	}
 
 	// Success summary (script L810).
-	fmt.Println()
+	_, _ = fmt.Fprintln(cfg.stdout())
 	log.Msg("Success: %s (%s)", pkgName, strings.Join(phases, " "))
 	reportProgress(cfg.Progress, ProgressEvent{Kind: ProgressDone})
 

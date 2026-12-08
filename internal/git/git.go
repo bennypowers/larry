@@ -573,21 +573,6 @@ func (r *Repo) CommitWithDirs(msg string, dirs ...string) (string, error) {
 	return h.String(), nil
 }
 
-// DebugReadAuthor is a test helper.
-func DebugReadAuthor(repoPath string) (name, email string) {
-	repo, err := Open(repoPath)
-	if err != nil {
-		fmt.Println("Open error:", err)
-		return
-	}
-	cfg, _ := repo.repo.Config()
-	fmt.Printf("repo.User.Name: %q\n", cfg.User.Name)
-	fmt.Printf("repo.User.Email: %q\n", cfg.User.Email)
-	name, email = readGitAuthor(repo.repo)
-	fmt.Printf("readGitAuthor -> name: %q, email: %q\n", name, email)
-	return
-}
-
 // ListRemoteTags lists tag ref short names on a remote repository without cloning.
 // Peeled refs (".../x^{}") are dropped; the unpeeled ref is always present
 // alongside it, so nothing is lost.

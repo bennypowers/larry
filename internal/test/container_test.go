@@ -1,7 +1,9 @@
 package test
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1664,5 +1666,67 @@ func TestFindContainerfile_EnvOverrideMissingIsFatal(t *testing.T) {
 
 	if got := findContainerfile(overlay); got != "" {
 		t.Errorf("findContainerfile = %q, want empty (missing explicit override must not fall back)", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Plan 47 T1 — the pretend block writes to the configured writer, never
+// bare os.Stdout.
+// ---------------------------------------------------------------------------
+
+func TestContainerPretend_WritesToConfiguredWriter(t *testing.T) {
+	tmpDir := t.TempDir()
+	ebuildPath := filepath.Join(tmpDir, "dev-util", "javy", "javy-9.1.0.ebuild")
+	if err := os.MkdirAll(filepath.Dir(ebuildPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ebuildPath, []byte("EAPI=8\n"), 0644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmpDir, "profiles"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "profiles", "repo_name"), []byte("bennypowers"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	stub := newRecRunner()
+	cfg := &ContainerConfig{
+		Overlay:   tmpDir,
+		CacheDir:  filepath.Join(tmpDir, "cache"),
+		ImageName: "larry-test",
+		Stdout:    &buf,
+	}
+
+	// Prove os.Stdout is untouched: swap in a pipe and require zero bytes.
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+
+	err = TestContainer(ebuildPath, cfg, stub, true)
+
+	_ = w.Close()
+	os.Stdout = origStdout
+	leaked, _ := io.ReadAll(r)
+
+	if err != nil {
+		t.Fatalf("TestContainer failed: %v", err)
+	}
+	if len(stub.calls) != 0 {
+		t.Errorf("pretend mode recorded %d calls, expected 0; calls = %v", len(stub.calls), stub.calls)
+	}
+	if len(leaked) != 0 {
+		t.Errorf("pretend output leaked to os.Stdout: %q", leaked)
+	}
+	got := buf.String()
+	if !strings.Contains(got, "Would run:") {
+		t.Errorf("configured writer = %q, want 'Would run:' block", got)
+	}
+	if !strings.Contains(got, "--pretend") {
+		t.Errorf("configured writer = %q, want '--pretend' in the command", got)
 	}
 }

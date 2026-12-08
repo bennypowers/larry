@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,7 +86,7 @@ git or rsync mirror on the host is used when available.
 		if err != nil {
 			return fmt.Errorf("resolving overlay: %w", err)
 		}
-		if err := test.SyncImage(test.ResolveImageName(testImageName), overlayDir, testSyncForce, testPretend, nil, testProgressReporter(testProgress)); err != nil {
+		if err := test.SyncImage(test.ResolveImageName(testImageName), overlayDir, testSyncForce, testPretend, nil, testProgressReporter(testProgress), testOutWriter(cmd)); err != nil {
 			return fmt.Errorf("test image sync failed: %w", err)
 		}
 		return nil
@@ -181,6 +182,7 @@ Subcommands:
 				ImageName: testImageName,
 				UseFlags:  testUse,
 				Progress:  testProgressReporter(testProgress),
+				Stdout:    testOutWriter(cmd),
 			}
 			err := test.TestContainer(ebuildPath, cfg, nil, testPretend)
 			if err != nil {
@@ -203,6 +205,7 @@ Subcommands:
 				Cfg:           cfg,
 				Log:           log,
 				Progress:      testProgressReporter(testProgress),
+				Stdout:        testOutWriter(cmd),
 			}
 			err := test.TestLocalWithConfig(ebuildPath, nil, runner, testPretend, testCfg)
 			if err != nil {
@@ -215,6 +218,17 @@ Subcommands:
 		}
 		return nil
 	},
+}
+
+// testOutWriter picks the writer for user-facing test output. --quiet
+// discards it; otherwise output goes to the command's stdout, so `larry
+// manage` — which runs the child with piped streams and an NDJSON progress
+// channel on stderr — never sees the output leak to a terminal.
+func testOutWriter(cmd *cobra.Command) io.Writer {
+	if cfg.Quiet {
+		return io.Discard
+	}
+	return cmd.OutOrStdout()
 }
 
 func testProgressReporter(mode string) test.ProgressFunc {

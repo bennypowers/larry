@@ -83,7 +83,7 @@ deletions land.
       GraphQL path deleted, HTML refs-page fallback only), tag-prefix
       stripping consolidated into `version.StripTagPrefix` + per-package
       `strip_prefixes` config
-- [ ] `47-PLAN-OUTPUT-PLUMBING.md` — `internal/test`, `internal/git`,
+- [x] `47-PLAN-OUTPUT-PLUMBING.md` — `internal/test`, `internal/git`,
       `cmd/larry`: no bare `fmt.Print*`; writers via config structs
 - [ ] `48-PLAN-REPO-HYGIENE.md` — junk fixtures in `internal/bump`,
       root-level test package, dead-export sweep (runs last)

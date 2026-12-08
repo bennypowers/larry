@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -378,23 +377,12 @@ func TestTestCmd_ImageNameFlag(t *testing.T) {
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
 
-	// Capture os.Stdout for fmt.Printf in TestContainer's pretend path.
-	origStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	_, _, err := execCmd(t, "test", "--emerge", "--pretend", "--image", "foo", "--overlay", tmpOverlay, "dev-util/javy")
-
-	// Best-effort close of pipe writer.
-	_ = w.Close()
-	os.Stdout = origStdout
-
+	// Plan 47: the pretend block goes to the command's stdout, which the
+	// harness captures — no os.Stdout swapping needed.
+	stdout, _, err := execCmd(t, "test", "--emerge", "--pretend", "--image", "foo", "--overlay", tmpOverlay, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd failed: %v", err)
 	}
-
-	combined, _ := io.ReadAll(r)
-	stdout := string(combined)
 
 	// The printed command should contain " foo emerge "
 	if !strings.Contains(stdout, " foo emerge ") {
@@ -414,23 +402,10 @@ func TestTestCmd_EmergePretendBuildsNothing(t *testing.T) {
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
 
-	// Capture os.Stdout.
-	origStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	_, _, err := execCmd(t, "test", "--emerge", "--pretend", "--overlay", tmpOverlay, "dev-util/javy")
-
-	// Best-effort close of pipe writer.
-	_ = w.Close()
-	os.Stdout = origStdout
-
+	stdout, _, err := execCmd(t, "test", "--emerge", "--pretend", "--overlay", tmpOverlay, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd failed: %v", err)
 	}
-
-	combined, _ := io.ReadAll(r)
-	stdout := string(combined)
 
 	// Should print a command with --pretend
 	if !strings.Contains(stdout, "--pretend") {
@@ -447,22 +422,10 @@ func TestTestCmd_UseFlagReachesContainer(t *testing.T) {
 		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
 	})
 
-	// Capture os.Stdout for fmt.Printf in TestContainer's pretend path.
-	origStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	_, _, err := execCmd(t, "test", "--emerge", "--pretend", "--use", "cuda,rocm", "--overlay", tmpOverlay, "dev-util/javy")
-
-	_ = w.Close()
-	os.Stdout = origStdout
-
+	stdout, _, err := execCmd(t, "test", "--emerge", "--pretend", "--use", "cuda,rocm", "--overlay", tmpOverlay, "dev-util/javy")
 	if err != nil {
 		t.Fatalf("execCmd failed: %v", err)
 	}
-
-	combined, _ := io.ReadAll(r)
-	stdout := string(combined)
 
 	if !strings.Contains(stdout, "-e USE=cuda rocm") {
 		t.Errorf("captured stdout = %q, want '-e USE=cuda rocm'", stdout)
@@ -559,11 +522,10 @@ func TestTestSync_FreshNoop(t *testing.T) {
 	runner.markImageFresh("larry-test", time.Hour)
 
 	ov := syncOverlay(t)
-	stdout := captureStdout(t, func() {
-		if _, _, err := execCmd(t, "test", "sync", "--overlay", ov); err != nil {
-			t.Fatalf("execCmd: %v", err)
-		}
-	})
+	stdout, _, err := execCmd(t, "test", "sync", "--overlay", ov)
+	if err != nil {
+		t.Fatalf("execCmd: %v", err)
+	}
 	if !strings.Contains(stdout, "up to date") {
 		t.Errorf("stdout = %q, want 'up to date' message", stdout)
 	}
@@ -628,11 +590,10 @@ func TestTestSync_ImageFlagInherited(t *testing.T) {
 	runner.markImageFresh("my-image", time.Hour)
 
 	ov := syncOverlay(t)
-	stdout := captureStdout(t, func() {
-		if _, _, err := execCmd(t, "test", "--image", "my-image", "sync", "--overlay", ov); err != nil {
-			t.Fatalf("execCmd: %v", err)
-		}
-	})
+	stdout, _, err := execCmd(t, "test", "--image", "my-image", "sync", "--overlay", ov)
+	if err != nil {
+		t.Fatalf("execCmd: %v", err)
+	}
 	// The freshness check must have run against the custom image name.
 	foundInspect := false
 	for _, call := range runner.calls {
@@ -655,11 +616,10 @@ func TestTestSync_PretendNoPodmanCalls(t *testing.T) {
 	runner.markImageFresh("larry-test", time.Hour)
 
 	ov := syncOverlay(t)
-	stdout := captureStdout(t, func() {
-		if _, _, err := execCmd(t, "test", "--pretend", "sync", "--overlay", ov); err != nil {
-			t.Fatalf("execCmd: %v", err)
-		}
-	})
+	stdout, _, err := execCmd(t, "test", "--pretend", "sync", "--overlay", ov)
+	if err != nil {
+		t.Fatalf("execCmd: %v", err)
+	}
 	if len(runner.calls) != 0 {
 		t.Errorf("--pretend must make zero podman calls; calls = %v", runner.calls)
 	}
@@ -740,20 +700,6 @@ func (r *testSyncRunner) RunCapture(name string, args ...string) (string, error)
 	return r.out[key], nil
 }
 
-// captureStdout runs fn while capturing os.Stdout (fmt.Printf output from
-// the sync status messages; execCmd only captures cobra's writers).
-func captureStdout(t *testing.T, fn func()) string {
-	t.Helper()
-	orig := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-	fn()
-	_ = w.Close()
-	os.Stdout = orig
-	data, _ := io.ReadAll(r)
-	return string(data)
-}
-
 func newTestSyncRunner() *testSyncRunner {
 	return &testSyncRunner{fail: map[string]error{}, out: map[string]string{}}
 }
@@ -763,4 +709,55 @@ func (r *testSyncRunner) markImageFresh(name string, age time.Duration) {
 	r.fail[key] = nil
 	inspectKey := fmt.Sprintf("podman image inspect --format json %s", name)
 	r.out[inspectKey] = fmt.Sprintf(`[{"Created":%q}]`, time.Now().Add(-age).UTC().Format(time.RFC3339Nano))
+}
+
+// ---------------------------------------------------------------------------
+// Plan 47 T2 — user-facing test output is wired through the command's
+// stdout, and --quiet suppresses it.
+// ---------------------------------------------------------------------------
+
+func TestTestCmd_QuietSuppressesPretendBlock(t *testing.T) {
+	runner := &cmdStubRunner{}
+	test.TestRunnerForTest = runner
+	tmpOverlay := fixtureOverlay(t, nil, map[string]string{
+		"dev-util/javy/javy-9.1.0.ebuild": "EAPI=8\n",
+	})
+	defer func() { test.TestRunnerForTest = nil }()
+
+	// Normal mode: the pretend block lands on the command's stdout buffer.
+	stdout, _, err := execCmd(t, "test", "--pretend", "--emerge", "--overlay", tmpOverlay, "dev-util/javy")
+	if err != nil {
+		t.Fatalf("execCmd: %v", err)
+	}
+	if !strings.Contains(stdout, "Would run:") {
+		t.Errorf("stdout = %q, want the 'Would run:' pretend block", stdout)
+	}
+	if len(runner.RunWithEnvCalls) != 0 {
+		t.Errorf("pretend executed %d runner calls", len(runner.RunWithEnvCalls))
+	}
+
+	// --quiet: nothing user-facing reaches stdout.
+	quietOut, _, err := execCmd(t, "test", "--pretend", "--quiet", "--emerge", "--overlay", tmpOverlay, "dev-util/javy")
+	if err != nil {
+		t.Fatalf("execCmd --quiet: %v", err)
+	}
+	if strings.Contains(quietOut, "Would run:") {
+		t.Errorf("--quiet must suppress the pretend block; stdout = %q", quietOut)
+	}
+}
+
+func TestTestSyncCmd_QuietSuppressesStatus(t *testing.T) {
+	runner := newTestSyncRunner()
+	test.TestRunnerForContainer = runner
+	defer func() { test.TestRunnerForContainer = nil }()
+	runner.markImageFresh("larry-test", time.Hour)
+
+	ov := syncOverlay(t)
+	stdout, _, err := execCmd(t, "test", "--quiet", "sync", "--overlay", ov)
+	if err != nil {
+		t.Fatalf("execCmd: %v", err)
+	}
+	if strings.Contains(stdout, "up to date") {
+		t.Errorf("--quiet must suppress the sync status line; stdout = %q", stdout)
+	}
 }

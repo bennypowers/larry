@@ -654,3 +654,37 @@ func TestListRemoteTags_DropsPeels(t *testing.T) {
 		t.Error("expected tag v2.0")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Plan 47 T3 — readGitAuthor coverage without the deleted printing helper
+// DebugReadAuthor: repo config values are returned as-is, no stdout noise.
+// ---------------------------------------------------------------------------
+
+func TestReadGitAuthor(t *testing.T) {
+	tmpDir := t.TempDir()
+	repo, err := git.PlainInit(tmpDir, false)
+	if err != nil {
+		t.Fatalf("PlainInit(): %v", err)
+	}
+	cfg, err := repo.Config()
+	if err != nil {
+		t.Fatalf("Config(): %v", err)
+	}
+	cfg.User.Name = "Plan Forty Seven"
+	cfg.User.Email = "plan47@example.com"
+	if err := repo.SetConfig(cfg); err != nil {
+		t.Fatalf("SetConfig(): %v", err)
+	}
+
+	wrapped, err := Open(tmpDir)
+	if err != nil {
+		t.Fatalf("Open(): %v", err)
+	}
+	name, email := readGitAuthor(wrapped.repo)
+	if name != "Plan Forty Seven" {
+		t.Errorf("name = %q, want %q", name, "Plan Forty Seven")
+	}
+	if email != "plan47@example.com" {
+		t.Errorf("email = %q, want %q", email, "plan47@example.com")
+	}
+}
