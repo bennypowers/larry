@@ -14,6 +14,17 @@ Checks the upstream version for the specified package and creates a new
 ebuild file with the updated version. Preserves existing ebuild structure
 including SRC_URI, HOMEPAGE, LICENSE, DEPEND, and RDEPEND.
 
+Every bump dry-runs the package's patches inside prepare: PATCHES entries
+and epatch/eapply arguments are checked against the unpacked upstream
+source (patch --dry-run / git apply --check); a failure aborts the bump
+before the Manifest is touched. Patch files present only under files/ are
+checked as a warning (they may be unreferenced or stale). Opt out per
+package with `patch_check: false` in the package's .larry/config.yaml.
+
+With **--verify-compile** the new ebuild additionally goes through the
+local compile phases before the commit; a compile failure removes the new
+ebuild and aborts the bump (multi-package bumps roll back).
+
 ## FLAGS
 
 **-p, --prereleases**
@@ -27,6 +38,11 @@ including SRC_URI, HOMEPAGE, LICENSE, DEPEND, and RDEPEND.
 
 **-t, --type** *type*
 : Force package type (npm, cargo, go, vendored, generic).
+
+**--verify-compile**
+: After prepare, run the local compile phases (clean fetch unpack
+  compile) on the new ebuild; aborts the bump on failure. Expensive —
+  opt in deliberately.
 
 **--dry-run**
 : Show what would be done without making changes (global `-n`).
@@ -54,6 +70,9 @@ Creates a new ebuild file at *category/package/package-version.ebuild*
 
 **Dry run**
 : larry bump dev-python/requests --dry-run
+
+**Bump and verify compile**
+: larry bump dev-python/requests --verify-compile
 
 ## SEE ALSO
 

@@ -39,6 +39,20 @@ Phase 2 is therefore **parity and correctness**, not new surface area.
 
 ## Next up
 
+Plan 41 (patch detection + verify-compile) ✅ done: bump-time patch
+detection now covers more than the `PATCHES` array. New
+`ebuild.DetectPatchRefs` merges three sources: `PATCHES=(...)` entries,
+`epatch`/`eapply` patch-looking arguments in the body, and — only when the
+ebuild references nothing — a `files/*.patch|*.diff` fs scan. Referenced
+patches stay fatal on dry-run failure; fs-fallback findings are
+warn-and-continue (the file may be unreferenced or stale), and so are
+fetch/unpack failures in fallback mode. New `larry bump --verify-compile`
+opt-in flag runs `ebuild clean fetch unpack compile` on the new ebuild
+post-prepare, pre-commit (removes the ebuild / rolls back multi-bumps on
+failure). No boolean dialog: the dry-run is cheap and bump runs headless
+under `larry manage`; opt-out remains `patch_check: false`. See
+`plan/41-PLAN-PATCH-DETECTION.md`.
+
 Plan 40 (ERROR status) ✅ done: `UNKNOWN` split into `ERROR` (provider
 identified, version resolution failed — red, retry/auth-worthy; JSON slug
 `"error"`) and `UNKNOWN` (check not attemptable — missing remote-id/provider
