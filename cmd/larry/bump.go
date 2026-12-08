@@ -15,16 +15,18 @@ import (
 	"bennypowers.dev/larry/internal/prepare"
 	"bennypowers.dev/larry/internal/provider"
 	"bennypowers.dev/larry/internal/providers"
+	"bennypowers.dev/larry/internal/test"
 
 	"github.com/spf13/cobra"
 )
 
 var (
-	bumpRevision    bool
-	bumpVersion     string
-	bumpPrereleases bool
-	bumpForceType   string
-	bumpProgress    string
+	bumpRevision      bool
+	bumpVersion       string
+	bumpPrereleases   bool
+	bumpForceType     string
+	bumpProgress      string
+	bumpVerifyCompile bool
 )
 
 var bumpCmd = cobra.Command{
@@ -48,7 +50,13 @@ Revision bump (-r):
   larry bump dev-libs/openssl -r
 
 The new ebuild is then prepared (distfiles + Manifest) and committed.
-Use the global -n/--dry-run to preview without writing anything.`,
+Use the global -n/--dry-run to preview without writing anything.
+
+With --verify-compile the new ebuild additionally goes through the local
+compile phases (ebuild clean fetch unpack compile) before the commit; a
+compile failure aborts the bump (the new ebuild is removed, and a
+multi-package bump rolls back). Compile is expensive -- opt in
+deliberately; the always-on patch dry-run inside prepare stays cheap.`,
 	Example: `  larry bump dev-python/requests
   larry bump dev-python/requests --version 2.31.0
   larry bump dev-python/requests --prereleases
@@ -74,6 +82,8 @@ func init() {
 	bumpCmd.Flags().StringVar(&bumpProgress, "progress", "",
 		"internal: emit NDJSON progress on stderr (json)")
 	_ = bumpCmd.Flags().MarkHidden("progress")
+	bumpCmd.Flags().BoolVar(&bumpVerifyCompile, "verify-compile", false,
+		"after prepare, run the local compile phases on the new ebuild (expensive; aborts the bump on failure)")
 
 	bumpCmd.RunE = runBump
 }
@@ -136,7 +146,11 @@ func runBump(cmd *cobra.Command, args []string) error {
 
 	// Run bump.
 	progress := newProgressEmitter(bumpProgress)
-	progress.start("bump", "prepare", "commit")
+	bumpSteps := []string{"bump", "prepare", "commit"}
+	if bumpVerifyCompile {
+		bumpSteps = []string{"bump", "prepare", "verify-compile", "commit"}
+	}
+	progress.start(bumpSteps...)
 	progress.step("bump", stepRunning)
 	result, err := bump.Bump(bump.BumpConfig{
 		Dir:             pkgPath,
@@ -210,6 +224,19 @@ func runBump(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("prepare failed: %w", err)
 	}
 	progress.step("prepare", stepDone)
+
+	// Optional compile verification before the commit (expensive; opt-in).
+	if bumpVerifyCompile {
+		progress.step("verify-compile", stepRunning)
+		progress.detail("verify-compile: " + filepath.Base(result.NewFile))
+		if err := verifyCompileEbuild(result.NewFile, pcfg); err != nil {
+			_ = os.Remove(result.NewFile) // best-effort cleanup on verify failure
+			progress.step("verify-compile", stepFailed)
+			progress.fail(err)
+			return fmt.Errorf("verify-compile failed: %w", err)
+		}
+		progress.step("verify-compile", stepDone)
+	}
 
 	// Commit the bump (only files in the package directory).
 	var pkgName string
@@ -400,6 +427,16 @@ func runBumpMulti(cmd *cobra.Command, overlayRoot string, args []string) error {
 			return rollback(prepStep, fmt.Errorf("prepare %s: %w", pkg, err))
 		}
 		progress.step(prepStep, stepDone)
+		if bumpVerifyCompile {
+			verifyStep := "verify-compile: " + pkg
+			progress.step(verifyStep, stepRunning)
+			progress.detail("verify-compile: " + filepath.Base(result.NewFile))
+			if err := verifyCompileEbuild(result.NewFile, pcfg); err != nil {
+				_ = os.Remove(result.NewFile)
+				return rollback(verifyStep, fmt.Errorf("verify-compile %s: %w", pkg, err))
+			}
+			progress.step(verifyStep, stepDone)
+		}
 		succeeded = append(succeeded, pkg)
 	}
 
@@ -429,6 +466,19 @@ func runBumpMulti(cmd *cobra.Command, overlayRoot string, args []string) error {
 	}
 	progress.done()
 	return nil
+}
+
+// verifyCompileEbuild runs the local ebuild phases clean fetch unpack
+// compile against a freshly bumped ebuild (bump --verify-compile). The
+// subprocess exit code propagates unchanged via the returned ExitError.
+func verifyCompileEbuild(ebuildPath string, pcfg *prepare.PrepareConfig) error {
+	return test.TestLocalWithConfig(ebuildPath, nil, test.NewCmdRunner(), false, &test.TestLocalConfig{
+		Compile: true,
+		Overlay: pcfg.Overlay,
+		Distdir: pcfg.Distdir,
+		Cfg:     cfg,
+		Log:     pcfg.Log,
+	})
 }
 
 // stdinIsPipe reports whether stdin is not a terminal, i.e. the process is
@@ -472,6 +522,9 @@ func runBumpDryRun(out io.Writer, dir string, mode bump.BumpMode, version string
 	// Dry-run output; failures are unrecoverable.
 	_, _ = fmt.Fprintf(out, "dry-run: %s %s -> %s\n", action, latest.Path, newVer)
 	_, _ = fmt.Fprintln(out, "dry-run: would also run prepare (distfiles + manifest)")
+	if bumpVerifyCompile {
+		_, _ = fmt.Fprintln(out, "dry-run: would also verify-compile (clean fetch unpack compile)")
+	}
 	return nil
 }
 
