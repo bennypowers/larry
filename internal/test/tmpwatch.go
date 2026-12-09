@@ -31,8 +31,13 @@ var freeSpaceBytes = config.FreeSpaceBytes
 // watchPortageTmpdir samples the PORTAGE_TMPDIR filesystem while the build
 // runs and kills the process group once free space drops below the floor.
 // Without it, a build that exhausts a small tmpfs dies with SIGBUS from ar
-// (or ENOSPC noise) and no message pointing at the real cause. Returns the
-// stop function; call it when the child exits.
+// (or ENOSPC noise) and no message pointing at the real cause.
+//
+// The caller must have started the process (cmd.Start) before calling this:
+// the goroutine reads cmd.Process, which Start writes. Returns the stop
+// function; call it when the child exits. It blocks until the watcher
+// goroutine has actually returned, so nothing keeps reading shared state
+// (seams like spacePollInterval) after the caller moves on.
 func watchPortageTmpdir(env []string, cmd *exec.Cmd) func() {
 	dir := ""
 	for _, e := range env {
@@ -44,7 +49,9 @@ func watchPortageTmpdir(env []string, cmd *exec.Cmd) func() {
 		return func() {}
 	}
 	done := make(chan struct{})
+	finished := make(chan struct{})
 	go func() {
+		defer close(finished)
 		ticker := time.NewTicker(spacePollInterval)
 		defer ticker.Stop()
 		for {
@@ -66,7 +73,10 @@ func watchPortageTmpdir(env []string, cmd *exec.Cmd) func() {
 			}
 		}
 	}()
-	return func() { close(done) }
+	return func() {
+		close(done)
+		<-finished
+	}
 }
 
 // spaceExhaustionNote checks the PORTAGE_TMPDIR filesystem after a failed

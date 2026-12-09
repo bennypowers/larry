@@ -49,9 +49,14 @@ func (r *runner) RunWithEnv(env []string, name string, args ...string) error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	setProcessGroup(cmd)
+	// Start first: the tmpdir watcher reads cmd.Process, which Start writes.
+	// Spawning the watcher before Start raced on that field under -race.
+	if err := cmd.Start(); err != nil {
+		return err
+	}
 	stopWatch := watchPortageTmpdir(env, cmd)
-	err := cmd.Run()
-	stopWatch()
+	err := cmd.Wait()
+	stopWatch() // waits for the watcher goroutine to exit
 	return err
 }
 
