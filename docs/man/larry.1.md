@@ -89,7 +89,8 @@ verbose: 0             # 0=results, 1=info, 2=debug, 3=trace
 overlay:               # default overlay path
 distdir:               # distfile directory
 cache_dir:             # version query cache directory
-portage_tmpdir: /tmp/portage-test
+portage_tmpdir:              # PORTAGE_TMPDIR override; unset = prefer /tmp/portage-test while /tmp has room (see portage_tmpdir_min_free), else <cache_dir>/portage-test
+portage_tmpdir_min_free: 8G  # free space /tmp must have to be preferred as PORTAGE_TMPDIR
 jobs: 0                # upstream check workers (0 = auto-detect)
 github_token:          # GitHub PAT (also exported as GITHUB_TOKEN)
 github_repo:           # upload target for deps tarballs

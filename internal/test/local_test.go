@@ -6,8 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"bennypowers.dev/larry/internal/config"
 	"bennypowers.dev/larry/internal/output"
@@ -750,5 +752,110 @@ func TestLocalWithConfig_SpacingGoesToConfiguredWriter(t *testing.T) {
 	// Success path: blank line after banner + blank line before summary.
 	if got := buf.String(); got != "\n\n" {
 		t.Errorf("configured writer = %q, want %q", got, "\n\n")
+	}
+}
+
+// ─── PORTAGE_TMPDIR placement: attribution, escalation, cleanup ─────────────
+
+func stubTmpFree(t *testing.T, free int64) {
+	t.Helper()
+	orig := freeSpaceBytes
+	freeSpaceBytes = func(string) (int64, error) { return free, nil }
+	t.Cleanup(func() { freeSpaceBytes = orig })
+}
+
+func writeStubEbuild(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "foo-1.0.0.ebuild")
+	if err := os.WriteFile(p, []byte("EAPI=8\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A failed build on a nearly-full PORTAGE_TMPDIR filesystem is attributed to
+// space: the error says so, and the exhaustion marker makes the next run
+// escalate off that filesystem.
+func TestTestLocal_SpaceFailureEscalates(t *testing.T) {
+	stubTmpFree(t, 100<<20) // 100 MiB free: exhausted
+	cache := t.TempDir()
+	runner := &localStubRunner{Err: errors.New("exit status 1")}
+	cfg := &TestLocalConfig{
+		Phases:  []string{"clean"},
+		Cfg:     &config.Config{CacheDir: cache},
+		Distdir: t.TempDir(),
+	}
+	err := TestLocalWithConfig(writeStubEbuild(t), nil, runner, false, cfg)
+	if err == nil {
+		t.Fatal("expected the stub failure")
+	}
+	if !strings.Contains(err.Error(), "ran out of space") {
+		t.Errorf("error = %v, want a space attribution", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(cache, "portage-tmpdir-full")); statErr != nil {
+		t.Errorf("exhaustion marker not recorded: %v", statErr)
+	}
+}
+
+// A successful run in a larry-managed tmpdir cleans it up, bounding disk
+// growth (the /tmp preference must not accumulate work dirs).
+func TestTestLocal_CleansManagedTmpdirOnSuccess(t *testing.T) {
+	cache := t.TempDir()
+	runner := &localStubRunner{}
+	cfg := &TestLocalConfig{
+		Phases: []string{"clean"},
+		Cfg: &config.Config{
+			CacheDir:             cache,
+			PortageTmpdirMinFree: 1 << 60, // force the managed cache-dir candidate
+		},
+		Distdir: t.TempDir(),
+	}
+	managed := filepath.Join(cache, "portage-test")
+	if err := TestLocalWithConfig(writeStubEbuild(t), nil, runner, false, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(managed); !os.IsNotExist(err) {
+		t.Errorf("managed tmpdir survived a successful run: %v", err)
+	}
+}
+
+// An explicitly chosen tmpdir is never cleaned up.
+func TestTestLocal_ExplicitTmpdirSurvivesSuccess(t *testing.T) {
+	ptmp := filepath.Join(t.TempDir(), "my-tmpdir")
+	runner := &localStubRunner{}
+	cfg := &TestLocalConfig{
+		Phases:        []string{"clean"},
+		PortageTmpdir: ptmp,
+		Distdir:       t.TempDir(),
+	}
+	if err := TestLocalWithConfig(writeStubEbuild(t), nil, runner, false, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ptmp); err != nil {
+		t.Errorf("explicit tmpdir was removed: %v", err)
+	}
+}
+
+// The production runner kills the build when the PORTAGE_TMPDIR filesystem
+// drops below the floor, instead of letting it die opaquely (SIGBUS/ENOSPC).
+func TestRunnerKillsBuildWhenTmpdirFills(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("process-group kill is unix-only")
+	}
+	stubTmpFree(t, 0)
+	origInterval := spacePollInterval
+	spacePollInterval = 50 * time.Millisecond
+	t.Cleanup(func() { spacePollInterval = origInterval })
+
+	r := &runner{}
+	done := make(chan error, 1)
+	go func() { done <- r.RunWithEnv([]string{"PORTAGE_TMPDIR=/tmp"}, "sleep", "30") }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("sleep 30 exited cleanly; the watcher did not kill it")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watcher never killed the build")
 	}
 }

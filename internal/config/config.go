@@ -17,39 +17,44 @@ var FilePath string
 
 // Config holds all configuration for larry.
 type Config struct {
-	Verbose       int
-	Quiet         bool
-	CacheDir      string
-	Distdir       string
-	Color         string
-	DryRun        bool
-	Jobs          int
-	GitHubToken   string
-	Remote        string
-	Overlay       string
-	GitHubRepo    string
-	MaintainerName    string
-	MaintainerEmail   string
-	PortageTmpdir     string
+	Verbose         int
+	Quiet           bool
+	CacheDir        string
+	Distdir         string
+	Color           string
+	DryRun          bool
+	Jobs            int
+	GitHubToken     string
+	Remote          string
+	Overlay         string
+	GitHubRepo      string
+	MaintainerName  string
+	MaintainerEmail string
+	PortageTmpdir   string
+	// PortageTmpdirMinFree is the free space /tmp must have for larry to
+	// prefer it as PORTAGE_TMPDIR (0 = the 8 GiB default).
+	PortageTmpdirMinFree int64
 }
 
 // DefaultConfig returns a Config with sensible defaults.
 func DefaultConfig() *Config {
 	return &Config{
-		Verbose:       0,
-		Quiet:         false,
-		Color:         "auto",
-		DryRun:        false,
-		Jobs:          0,
-		Remote:        "origin",
-		CacheDir:      defaultCacheDir(),
-		Distdir:       "",
-		Overlay:       "",
-		GitHubToken:   "",
-		GitHubRepo:    "",
-		MaintainerName:    "",
-		MaintainerEmail:   "",
-		PortageTmpdir:     "/tmp/portage-test",
+		Verbose:         0,
+		Quiet:           false,
+		Color:           "auto",
+		DryRun:          false,
+		Jobs:            0,
+		Remote:          "origin",
+		CacheDir:        defaultCacheDir(),
+		Distdir:         "",
+		Overlay:         "",
+		GitHubToken:     "",
+		GitHubRepo:      "",
+		MaintainerName:  "",
+		MaintainerEmail: "",
+		PortageTmpdir:   "",
+
+		PortageTmpdirMinFree: defaultMinPortageTmpdirFree,
 	}
 }
 
@@ -109,6 +114,13 @@ func applyConfig(v *viper.Viper, c *Config) error {
 	if v.Get("portage_tmpdir") != nil {
 		c.PortageTmpdir = v.GetString("portage_tmpdir")
 	}
+	if v.Get("portage_tmpdir_min_free") != nil {
+		n, err := parseSize(v.GetString("portage_tmpdir_min_free"))
+		if err != nil {
+			return fmt.Errorf("portage_tmpdir_min_free: %w", err)
+		}
+		c.PortageTmpdirMinFree = n
+	}
 	if v.Get("distdir") != nil {
 		c.Distdir = v.GetString("distdir")
 	}
@@ -157,6 +169,11 @@ func applyEnvOverrides(c *Config) {
 	if v := os.Getenv("LARRY_PORTAGE_TMPDIR"); v != "" {
 		c.PortageTmpdir = v
 	}
+	if v := os.Getenv("LARRY_PORTAGE_TMPDIR_MIN_FREE"); v != "" {
+		if n, err := parseSize(v); err == nil {
+			c.PortageTmpdirMinFree = n
+		}
+	}
 	if v := os.Getenv("LARRY_DISTDIR"); v != "" {
 		c.Distdir = v
 	}
@@ -190,9 +207,9 @@ func applyEnvOverrides(c *Config) {
 
 // ResolveOverlay determines the overlay directory using the following priority:
 //
-//	1. override — explicit value from --overlay flag
-//	2. cfg.Overlay — from config file or $LARRY_OVERLAY env var
-//	3. git rev-parse --show-toplevel — current working directory's git root
+//  1. override — explicit value from --overlay flag
+//  2. cfg.Overlay — from config file or $LARRY_OVERLAY env var
+//  3. git rev-parse --show-toplevel — current working directory's git root
 //
 // Returns an error when no overlay can be resolved. The user must supply one
 // via --overlay, $LARRY_OVERLAY, the overlay config key, or by running
@@ -210,32 +227,13 @@ func (c *Config) ResolveOverlay(override string) (string, error) {
 	return "", fmt.Errorf("no overlay directory found; set it via --overlay, $LARRY_OVERLAY, or the overlay config key (or run inside a git repo)")
 }
 
-// ResolvePortageTmpdir returns the PORTAGE_TMPDIR override using the following priority:
-//
-//	1. override — explicit value from --portage-tmpdir flag
-//	2. $LARRY_PORTAGE_TMPDIR
-//	3. cfg.PortageTmpdir — from config file
-//	4. /tmp/portage-test
-func (c *Config) ResolvePortageTmpdir(override string) string {
-	if override != "" {
-		return override
-	}
-	if v := os.Getenv("LARRY_PORTAGE_TMPDIR"); v != "" {
-		return v
-	}
-	if c.PortageTmpdir != "" {
-		return c.PortageTmpdir
-	}
-	return "/tmp/portage-test"
-}
-
 // ResolveDistdir returns the distdir path using the following priority:
 //
-//	1. override — explicit value from --distdir flag
-//	2. $LARRY_DISTDIR
-//	3. cfg.Distdir — from config file
-//	4. $PORTAGE_DISTDIR
-//	5. <cacheDir>/distfiles
+//  1. override — explicit value from --distdir flag
+//  2. $LARRY_DISTDIR
+//  3. cfg.Distdir — from config file
+//  4. $PORTAGE_DISTDIR
+//  5. <cacheDir>/distfiles
 //
 // This function never returns an empty string.
 func (c *Config) ResolveDistdir(override string) string {
@@ -256,10 +254,10 @@ func (c *Config) ResolveDistdir(override string) string {
 
 // ResolveCacheDir returns the cache directory using the following priority:
 //
-//	1. override — explicit value from --cache-dir flag
-//	2. $LARRY_CACHE_DIR
-//	3. cfg.CacheDir — from config file
-//	4. defaultCacheDir()
+//  1. override — explicit value from --cache-dir flag
+//  2. $LARRY_CACHE_DIR
+//  3. cfg.CacheDir — from config file
+//  4. defaultCacheDir()
 func (c *Config) ResolveCacheDir(override string) string {
 	if override != "" {
 		return override
@@ -275,7 +273,9 @@ func (c *Config) ResolveCacheDir(override string) string {
 
 // ResolveGitHubRepo returns "owner/repo" for the overlay's GitHub remote.
 // Order: c.GitHubRepo (config key `github_repo` / $LARRY_GITHUB_REPO)
-//        -> git remote `remote` on `overlay`.
+//
+//	-> git remote `remote` on `overlay`.
+//
 // When remote is empty, uses c.Remote (default "origin").
 func (c *Config) ResolveGitHubRepo(overlay, remote string) (string, error) {
 	// 1. Explicit config/env value takes priority.
@@ -310,6 +310,13 @@ func (c *Config) ResolveGitHubRepo(overlay, remote string) (string, error) {
 }
 
 func defaultCacheDir() string {
+	return DefaultCacheDir()
+}
+
+// DefaultCacheDir is the larry cache directory: $XDG_CACHE_HOME/larry,
+// falling back to ~/.cache/larry. Exported for callers outside the package
+// (internal/test's no-config fallback resolves the same convention).
+func DefaultCacheDir() string {
 	if xdg := os.Getenv("XDG_CACHE_HOME"); xdg != "" {
 		return filepath.Join(xdg, "larry")
 	}

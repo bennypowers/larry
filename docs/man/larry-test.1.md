@@ -63,7 +63,15 @@ direct ebuild path.
 1. Resolves the target ebuild from the overlay tree
 2. Disables network sandbox (`-network-sandbox`) to allow distfile downloads
 3. Runs the specified Portage phase(s) via `ebuild <path> <phases...>`
-4. Uses a temporary work directory under `/tmp/portage-test`
+4. Places the work directory by capacity: `/tmp/portage-test` while `/tmp`
+   has at least `portage_tmpdir_min_free` free (default 8G — `/tmp` is often
+   a small tmpfs that heavy builds exhaust), else `<cache_dir>/portage-test`.
+   A build that fails on a nearly-full work filesystem is attributed to
+   space, and the next run escalates off it (24h). A successful run in a
+   larry-managed work directory cleans it up; failures keep it for debugging
+5. While a build runs, the work filesystem is sampled every 2s; below 1 GiB
+   free the process group is killed with an attribution instead of dying
+   opaquely mid-write (SIGBUS/ENOSPC)
 
 ### Container Mode (`--emerge`)
 

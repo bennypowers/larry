@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	gogit "github.com/go-git/go-git/v5"
 	gitcfg "github.com/go-git/go-git/v5/config"
@@ -267,13 +268,13 @@ func TestResolveOverlay_NeverReturnsPortageTree(t *testing.T) {
 
 func TestResolveDistdir_Precedence(t *testing.T) {
 	tests := []struct {
-		name   string
+		name     string
 		override string
-		larry  string
-		cfg    string
-		portage string
-		xdg    string
-		want   string
+		larry    string
+		cfg      string
+		portage  string
+		xdg      string
+		want     string
 	}{
 		{
 			name:     "override wins",
@@ -285,7 +286,7 @@ func TestResolveDistdir_Precedence(t *testing.T) {
 			want:     "/a",
 		},
 		{
-			name:  "larry distdir beats cfg",
+			name:     "larry distdir beats cfg",
 			override: "",
 			larry:    "/b",
 			cfg:      "/c",
@@ -294,7 +295,7 @@ func TestResolveDistdir_Precedence(t *testing.T) {
 			want:     "/b",
 		},
 		{
-			name:  "cfg beats portage",
+			name:     "cfg beats portage",
 			override: "",
 			larry:    "",
 			cfg:      "/c",
@@ -303,7 +304,7 @@ func TestResolveDistdir_Precedence(t *testing.T) {
 			want:     "/c",
 		},
 		{
-			name:  "portage beats cache",
+			name:     "portage beats cache",
 			override: "",
 			larry:    "",
 			cfg:      "",
@@ -312,7 +313,7 @@ func TestResolveDistdir_Precedence(t *testing.T) {
 			want:     "/d",
 		},
 		{
-			name:  "cache fallback",
+			name:     "cache fallback",
 			override: "",
 			larry:    "",
 			cfg:      "",
@@ -359,12 +360,12 @@ func TestResolveDistdir_NeverEmpty(t *testing.T) {
 
 func TestResolveCacheDir_Precedence(t *testing.T) {
 	tests := []struct {
-		name   string
+		name     string
 		override string
-		larry  string
-		cfg    string
-		xdg    string
-		want   string
+		larry    string
+		cfg      string
+		xdg      string
+		want     string
 	}{
 		{
 			name:     "override wins",
@@ -375,7 +376,7 @@ func TestResolveCacheDir_Precedence(t *testing.T) {
 			want:     "/a",
 		},
 		{
-			name:  "larry cache beats cfg",
+			name:     "larry cache beats cfg",
 			override: "",
 			larry:    "/b",
 			cfg:      "/c",
@@ -383,7 +384,7 @@ func TestResolveCacheDir_Precedence(t *testing.T) {
 			want:     "/b",
 		},
 		{
-			name:  "cfg beats default",
+			name:     "cfg beats default",
 			override: "",
 			larry:    "",
 			cfg:      "/c",
@@ -391,7 +392,7 @@ func TestResolveCacheDir_Precedence(t *testing.T) {
 			want:     "/c",
 		},
 		{
-			name:  "default uses xdg",
+			name:     "default uses xdg",
 			override: "",
 			larry:    "",
 			cfg:      "",
@@ -624,5 +625,138 @@ func TestResolveGitHubRepo_NonGitHubRemoteIsError(t *testing.T) {
 	}
 	if got != "" {
 		t.Errorf("ResolveGitHubRepo returned non-empty string on error: %q", got)
+	}
+}
+
+// PORTAGE_TMPDIR placement policy: prefer /tmp while it has room, escalate
+// to the larry cache dir (disk) when it does not, and remember exhaustion
+// so the next run skips /tmp even when a preflight would have passed.
+
+func stubTmpdirFree(t *testing.T, free int64) {
+	t.Helper()
+	orig := freeSpaceBytes
+	freeSpaceBytes = func(string) (int64, error) { return free, nil }
+	t.Cleanup(func() { freeSpaceBytes = orig })
+}
+
+func TestResolvePortageTmpdir_PrefersTmpWhenRoomy(t *testing.T) {
+	t.Setenv("LARRY_PORTAGE_TMPDIR", "")
+	stubTmpdirFree(t, 64<<30)
+	c := DefaultConfig()
+	c.CacheDir = t.TempDir()
+	got, managed := c.ResolvePortageTmpdir("")
+	if got != "/tmp/portage-test" || !managed {
+		t.Errorf("ResolvePortageTmpdir() = %q (managed=%v), want /tmp/portage-test", got, managed)
+	}
+}
+
+func TestResolvePortageTmpdir_EscalatesWhenTight(t *testing.T) {
+	t.Setenv("LARRY_PORTAGE_TMPDIR", "")
+	stubTmpdirFree(t, 2<<30) // below the 8 GiB default floor
+	c := DefaultConfig()
+	c.CacheDir = t.TempDir()
+	got, managed := c.ResolvePortageTmpdir("")
+	want := filepath.Join(c.CacheDir, "portage-test")
+	if got != want || !managed {
+		t.Errorf("ResolvePortageTmpdir() = %q (managed=%v), want %q", got, managed, want)
+	}
+}
+
+func TestResolvePortageTmpdir_HonorsMinFree(t *testing.T) {
+	t.Setenv("LARRY_PORTAGE_TMPDIR", "")
+	stubTmpdirFree(t, 32<<30)
+	c := DefaultConfig()
+	c.CacheDir = t.TempDir()
+	c.PortageTmpdirMinFree = 64 << 30
+	got, _ := c.ResolvePortageTmpdir("")
+	want := filepath.Join(c.CacheDir, "portage-test")
+	if got != want {
+		t.Errorf("ResolvePortageTmpdir() = %q, want %q with min_free=64G and 32G free", got, want)
+	}
+}
+
+func TestResolvePortageTmpdir_RecentExhaustionEscalates(t *testing.T) {
+	t.Setenv("LARRY_PORTAGE_TMPDIR", "")
+	stubTmpdirFree(t, 64<<30) // roomy again...
+	cache := t.TempDir()
+	c := DefaultConfig()
+	c.CacheDir = cache
+	if err := RecordPortageTmpdirExhausted(cache); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := c.ResolvePortageTmpdir("")
+	want := filepath.Join(cache, "portage-test")
+	if got != want {
+		t.Errorf("ResolvePortageTmpdir() = %q, want %q after a space-exhausted build", got, want)
+	}
+}
+
+func TestResolvePortageTmpdir_StaleExhaustionIgnored(t *testing.T) {
+	t.Setenv("LARRY_PORTAGE_TMPDIR", "")
+	stubTmpdirFree(t, 64<<30)
+	cache := t.TempDir()
+	c := DefaultConfig()
+	c.CacheDir = cache
+	if err := RecordPortageTmpdirExhausted(cache); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(filepath.Join(cache, "portage-tmpdir-full"), stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := c.ResolvePortageTmpdir("")
+	if got != "/tmp/portage-test" {
+		t.Errorf("ResolvePortageTmpdir() = %q, want /tmp/portage-test after marker expiry", got)
+	}
+}
+
+// An explicit override, env var, or config-file value still wins over the
+// placement policy, and is never treated as larry-managed (no cleanup).
+func TestResolvePortageTmpdir_ExplicitWins(t *testing.T) {
+	stubTmpdirFree(t, 1) // even a full /tmp loses to an explicit choice
+	c := DefaultConfig()
+	c.CacheDir = t.TempDir()
+	c.PortageTmpdir = "/from/file"
+
+	if got, managed := c.ResolvePortageTmpdir("/from/flag"); got != "/from/flag" || managed {
+		t.Errorf("flag override = %q (managed=%v)", got, managed)
+	}
+	t.Setenv("LARRY_PORTAGE_TMPDIR", "/from/env")
+	if got, managed := c.ResolvePortageTmpdir(""); got != "/from/env" || managed {
+		t.Errorf("env override = %q (managed=%v)", got, managed)
+	}
+	t.Setenv("LARRY_PORTAGE_TMPDIR", "")
+	if got, managed := c.ResolvePortageTmpdir(""); got != "/from/file" || managed {
+		t.Errorf("config file value = %q (managed=%v)", got, managed)
+	}
+}
+
+func TestParseSize(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want int64
+	}{
+		{"8G", 8 << 30},
+		{"8GiB", 8 << 30},
+		{"512M", 512 << 20},
+		{"1T", 1 << 40},
+		{"1024", 1024},
+		{" 4g ", 4 << 30},
+	} {
+		got, err := parseSize(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("parseSize(%q) = %d, %v; want %d", tc.in, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"", "G", "8X", "abc"} {
+		if _, err := parseSize(bad); err == nil {
+			t.Errorf("parseSize(%q): expected error", bad)
+		}
+	}
+}
+
+func TestDefaultConfig_PortageTmpdirMinFree(t *testing.T) {
+	if got := DefaultConfig().PortageTmpdirMinFree; got != 8<<30 {
+		t.Errorf("default min free = %d, want 8GiB", got)
 	}
 }

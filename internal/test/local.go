@@ -48,7 +48,11 @@ func (r *runner) RunWithEnv(env []string, name string, args ...string) error {
 	cmd.Env = env
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	setProcessGroup(cmd)
+	stopWatch := watchPortageTmpdir(env, cmd)
+	err := cmd.Run()
+	stopWatch()
+	return err
 }
 
 // ---------------------------------------------------------------------------
@@ -236,18 +240,24 @@ func TestLocalWithConfig(ebuildPath string, phases []string, runner CmdRunner, p
 		}
 	}
 
-	// Resolve distdir and portage tmpdir.
-	var distdir, portageTmpdir string
+	// Resolve distdir and portage tmpdir. The tmpdir resolution also reports
+	// whether larry chose the directory itself (managed: cleaned up after a
+	// successful run; explicit choices are left alone).
+	var distdir string
+	var portageTmpdir string
+	var tmpdirManaged bool
+	var cacheDir string
 	if cfg.Cfg != nil {
 		distdir = cfg.Cfg.ResolveDistdir(cfg.Distdir)
-		portageTmpdir = cfg.Cfg.ResolvePortageTmpdir(cfg.PortageTmpdir)
+		portageTmpdir, tmpdirManaged = cfg.Cfg.ResolvePortageTmpdir(cfg.PortageTmpdir)
+		cacheDir = cfg.Cfg.CacheDir
 	} else {
-		// Fall back to direct config values or defaults.
+		// Fall back to direct config values or the same placement policy,
+		// with the default cache dir.
 		distdir = cfg.Distdir
-		portageTmpdir = cfg.PortageTmpdir
-		if portageTmpdir == "" {
-			portageTmpdir = "/tmp/portage-test"
-		}
+		cacheDir = config.DefaultCacheDir()
+		fallback := &config.Config{CacheDir: cacheDir, PortageTmpdir: cfg.PortageTmpdir}
+		portageTmpdir, tmpdirManaged = fallback.ResolvePortageTmpdir("")
 	}
 	if distdir != "" {
 		if err := os.MkdirAll(distdir, 0755); err != nil {
@@ -272,6 +282,7 @@ func TestLocalWithConfig(ebuildPath string, phases []string, runner CmdRunner, p
 	log.Msg("Package: %s", pkgName)
 	log.Msg("Ebuild:  %s", resolved)
 	log.Msg("Phases:  %s", strings.Join(phases, " "))
+	log.Msg("Tmpdir:  %s", portageTmpdir)
 	_, _ = fmt.Fprintln(cfg.stdout()) // blank line after banner
 
 	// ebuild runs every phase in one process, so the checklist is the planned
@@ -322,6 +333,12 @@ func TestLocalWithConfig(ebuildPath string, phases []string, runner CmdRunner, p
 		}
 		// Wrap in ExitError for exit code propagation.
 		err = &ExitError{Code: exitCode, Err: err}
+		// A nearly-full PORTAGE_TMPDIR filesystem means the build died on
+		// the filesystem, not the code: attribute it, record the exhaustion
+		// so the next run escalates, and say so.
+		if note := spaceExhaustionNote(portageTmpdir, cacheDir); note != "" {
+			err = &ExitError{Code: exitCode, Err: fmt.Errorf("%w%s", err, note)}
+		}
 		// Failure summary (script L810–813).
 		_, _ = fmt.Fprintln(cfg.stdout()) // blank line before summary
 		log.Error("Failed: %s (%s)", pkgName, strings.Join(phases, " "))
@@ -333,6 +350,13 @@ func TestLocalWithConfig(ebuildPath string, phases []string, runner CmdRunner, p
 	// Success summary (script L810).
 	_, _ = fmt.Fprintln(cfg.stdout())
 	log.Msg("Success: %s (%s)", pkgName, strings.Join(phases, " "))
+	if tmpdirManaged {
+		// Bound disk growth: larry chose this directory, the build is done,
+		// and a failed run keeps its work dir for debugging. /tmp wipes on
+		// reboot anyway; the cache-dir candidate must not accumulate.
+		// (Concurrent larry runs share the directory; last one out cleans.)
+		_ = os.RemoveAll(portageTmpdir)
+	}
 	reportProgress(cfg.Progress, ProgressEvent{Kind: ProgressDone})
 
 	return nil
