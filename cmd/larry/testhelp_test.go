@@ -59,6 +59,15 @@ func execCmdCtx(t *testing.T, ctx context.Context, args []string) (stdout, stder
 	prepareTUI = false
 	prepareType = ""
 	prepareAll = false
+	// Bump flag globals: cobra resets flag values but not these package vars
+	// when a flag is absent from the new args, so reset them all.
+	bumpRevision = false
+	bumpVersion = ""
+	bumpPrereleases = false
+	bumpForceType = ""
+	bumpProgress = ""
+	bumpVerifyCompile = false
+	bumpFixWithPi = false
 
 	// Reset root persistent flags too: pflag keeps both values and Changed
 	// markers from a previous ParseFlags when a flag is absent from the new

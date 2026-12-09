@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 
 	"bennypowers.dev/larry/internal/git"
 	"bennypowers.dev/larry/internal/test"
@@ -21,6 +22,15 @@ type cliSeams struct {
 	// commitPkgDir replaces the commit step of `larry bump` (nil =
 	// repo.CommitWithDir).
 	commitPkgDir func(repo *git.Repo, msg, dir string) (string, error)
+	// commitPkgDirs replaces the combined commit step of a multi-package
+	// `larry bump` (nil = repo.CommitWithDirs).
+	commitPkgDirs func(repo *git.Repo, msg string, dirs []string) (string, error)
+	// agentFix launches the coding-agent session offered after a failed
+	// bump (nil = the real pi launcher in agentfix.go).
+	agentFix func(dir, prompt string) error
+	// openLog replaces the per-run session-log opener of `larry bump`
+	// (nil = openBumpLog in agentfix.go).
+	openLog func() (io.WriteCloser, string, error)
 }
 
 type seamsCtxKey struct{}
@@ -57,4 +67,29 @@ func (s cliSeams) commitPkgDirOr(repo *git.Repo, msg, dir string) (string, error
 		return s.commitPkgDir(repo, msg, dir)
 	}
 	return repo.CommitWithDir(msg, dir)
+}
+
+// commitPkgDirsOr commits the changes under the given package directories:
+// the injected seam when present, otherwise repo.CommitWithDirs.
+func (s cliSeams) commitPkgDirsOr(repo *git.Repo, msg string, dirs []string) (string, error) {
+	if s.commitPkgDirs != nil {
+		return s.commitPkgDirs(repo, msg, dirs)
+	}
+	return repo.CommitWithDirs(msg, dirs...)
+}
+
+// agentFixOr returns the injected agent-fix seam, or the real pi launcher.
+func (s cliSeams) agentFixOr() func(dir, prompt string) error {
+	if s.agentFix != nil {
+		return s.agentFix
+	}
+	return launchPiAgent
+}
+
+// openLogOr returns the injected session-log opener, or fallback.
+func (s cliSeams) openLogOr(fallback func() (io.WriteCloser, string, error)) func() (io.WriteCloser, string, error) {
+	if s.openLog != nil {
+		return s.openLog
+	}
+	return fallback
 }

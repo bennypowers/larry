@@ -27,6 +27,7 @@ var (
 	bumpForceType     string
 	bumpProgress      string
 	bumpVerifyCompile bool
+	bumpFixWithPi     bool
 )
 
 var bumpCmd = cobra.Command{
@@ -56,7 +57,14 @@ With --verify-compile the new ebuild additionally goes through the local
 compile phases (ebuild clean fetch unpack compile) before the commit; a
 compile failure aborts the bump (the new ebuild is removed, and a
 multi-package bump rolls back). Compile is expensive -- opt in
-deliberately; the always-on patch dry-run inside prepare stays cheap.`,
+deliberately; the always-on patch dry-run inside prepare stays cheap.
+
+On any failure the worktree is rolled back. On a terminal you are then
+asked whether to hand the failure to the pi coding agent to fix it; with
+--fix-with-pi the agent launches without asking (non-terminal sessions
+never prompt). The agent prompt references a per-run session log under
+<cache-dir>/logs with its error lines and tail. The bump error itself
+always propagates unchanged.`,
 	Example: `  larry bump dev-python/requests
   larry bump dev-python/requests --version 2.31.0
   larry bump dev-python/requests --prereleases
@@ -84,6 +92,8 @@ func init() {
 	_ = bumpCmd.Flags().MarkHidden("progress")
 	bumpCmd.Flags().BoolVar(&bumpVerifyCompile, "verify-compile", false,
 		"after prepare, run the local compile phases on the new ebuild (expensive; aborts the bump on failure)")
+	bumpCmd.Flags().BoolVar(&bumpFixWithPi, "fix-with-pi", false,
+		"on failure, launch the pi coding agent to fix it without asking (a terminal session prompts otherwise)")
 
 	bumpCmd.RunE = runBump
 }
@@ -155,6 +165,11 @@ func runBump(cmd *cobra.Command, args []string) error {
 	progress.start(bumpSteps...)
 
 	seams := cliSeamsFromCmd(cmd)
+	// Session log: mirrored into every larry logger when an agent
+	// fix-offer is possible; the failure prompt references it.
+	logPath, closeLog := teeSessionLog(cmd, seams)
+	defer closeLog()
+
 	repo, err := git.Open(overlayRoot)
 	if err != nil {
 		progress.step("bump", stepFailed)
@@ -189,6 +204,40 @@ func runBump(cmd *cobra.Command, args []string) error {
 		}
 		return cause
 	}
+	// failWithFix rolls the worktree back and then offers the pi agent as
+	// the fixer; the bump error still propagates unchanged. The pre-rollback
+	// worktree state is captured first so the prompt can list exactly what
+	// larry had changed.
+	failWithFix := func(step string, cause error) error {
+		after, serr := repo.Status()
+		if serr != nil {
+			log.Warn("post-failure worktree status: %v", serr)
+		}
+		err := rollback(cause)
+		pkg := pkgName
+		var newFiles []string
+		if result != nil {
+			if result.NewFile != "" {
+				newFiles = []string{result.NewFile}
+			}
+			if pkg == "" {
+				pkg = result.PackageName
+			}
+		}
+		logFile, logErrs, logTail := summarizeRunLog(logPath)
+		offerAgentFix(cmd, agentFixInfo{
+			Package:     pkg,
+			OverlayRoot: overlayRoot,
+			Step:        step,
+			Cause:       err.Error(),
+			NewFiles:    newFiles,
+			Changes:     worktreeChanges(before, after),
+			LogFile:     logFile,
+			LogErrors:   logErrs,
+			LogTail:     logTail,
+		})
+		return err
+	}
 
 	// Run bump.
 	progress.step("bump", stepRunning)
@@ -202,7 +251,7 @@ func runBump(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		progress.step("bump", stepFailed)
 		progress.fail(err)
-		return rollback(fmt.Errorf("bump failed: %w", err))
+		return failWithFix("bump", fmt.Errorf("bump failed: %w", err))
 	}
 	progress.step("bump", stepDone)
 
@@ -261,7 +310,7 @@ func runBump(cmd *cobra.Command, args []string) error {
 		_ = os.Remove(result.NewFile) // best-effort cleanup on prepare failure
 		progress.step("prepare", stepFailed)
 		progress.fail(err)
-		return rollback(fmt.Errorf("prepare failed: %w", err))
+		return failWithFix("prepare", fmt.Errorf("prepare failed: %w", err))
 	}
 	progress.step("prepare", stepDone)
 
@@ -273,7 +322,7 @@ func runBump(cmd *cobra.Command, args []string) error {
 			_ = os.Remove(result.NewFile) // best-effort cleanup on verify failure
 			progress.step("verify-compile", stepFailed)
 			progress.fail(err)
-			return rollback(fmt.Errorf("verify-compile failed: %w", err))
+			return failWithFix("verify-compile", fmt.Errorf("verify-compile failed: %w", err))
 		}
 		progress.step("verify-compile", stepDone)
 	}
@@ -294,7 +343,7 @@ func runBump(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			progress.step("commit", stepFailed)
 			progress.fail(err)
-			return rollback(fmt.Errorf("commit: %w", err))
+			return failWithFix("commit", fmt.Errorf("commit: %w", err))
 		}
 		progress.step("commit", stepDone)
 		log.Debug("committed %s: %s", commitHash[:7], msg)
@@ -375,10 +424,10 @@ func runBumpMulti(cmd *cobra.Command, overlayRoot string, args []string) error {
 
 	// Resolve GitHub repo for release uploads (non-fatal for non-upload types).
 	var githubRepo string
-	if ghRepo, err := cfg.ResolveGitHubRepo(overlayRoot, cfg.Remote); err == nil {
-		githubRepo = ghRepo
-	} else if err != nil {
+	if ghRepo, err := cfg.ResolveGitHubRepo(overlayRoot, cfg.Remote); err != nil {
 		log.Warn("resolve GitHub repo: %v (uploads may fail)", err)
+	} else {
+		githubRepo = ghRepo
 	}
 
 	var forceType ebuild.PackageType
@@ -391,22 +440,43 @@ func runBumpMulti(cmd *cobra.Command, overlayRoot string, args []string) error {
 	var succeeded []string
 	results := make([]*bump.BumpResult, 0, len(pkgs))
 
-	rollback := func(step string, cause error) error {
-		for _, pkg := range succeeded {
-			if rerr := bump.Rollback(repo, before, pkg); rerr != nil {
-				log.Warn("rollback %s: %v", pkg, rerr)
+	// Session log: same as the single-package flow.
+	seams := cliSeamsFromCmd(cmd)
+	logPath, closeLog := teeSessionLog(cmd, seams)
+	defer closeLog()
+
+	rollback := func(step, pkg string, newFiles []string, cause error) error {
+		after, serr := repo.Status()
+		if serr != nil {
+			log.Warn("post-failure worktree status: %v", serr)
+		}
+		for _, done := range succeeded {
+			if rerr := bump.Rollback(repo, before, done); rerr != nil {
+				log.Warn("rollback %s: %v", done, rerr)
 			} else if !cfg.Quiet {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "rolled back %s\n", pkg)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "rolled back %s\n", done)
 			}
 		}
 		if len(succeeded) > 0 {
 			log.Msg("rolled back %d completed package(s) after %s failed",
 				len(succeeded), step)
 		}
-		progress.fail(fmt.Errorf("multi-bump failed at %s: %w", step, cause))
-		return cause
+		err := fmt.Errorf("multi-bump failed at %s: %w", step, cause)
+		progress.fail(err)
+		logFile, logErrs, logTail := summarizeRunLog(logPath)
+		offerAgentFix(cmd, agentFixInfo{
+			Package:     pkg,
+			OverlayRoot: overlayRoot,
+			Step:        step,
+			Cause:       err.Error(),
+			NewFiles:    newFiles,
+			Changes:     worktreeChanges(before, after),
+			LogFile:     logFile,
+			LogErrors:   logErrs,
+			LogTail:     logTail,
+		})
+		return err
 	}
-
 	for _, pkg := range pkgs {
 		pkgDir := filepath.Join(overlayRoot, pkg)
 		bumpStep := "bump: " + pkg
@@ -419,7 +489,7 @@ func runBumpMulti(cmd *cobra.Command, overlayRoot string, args []string) error {
 			AllowPrerelease: bumpPrereleases,
 		})
 		if err != nil {
-			return rollback(bumpStep, fmt.Errorf("bump %s: %w", pkg, err))
+			return rollback(bumpStep, pkg, nil, fmt.Errorf("bump %s: %w", pkg, err))
 		}
 		progress.step(bumpStep, stepDone)
 		results = append(results, result)
@@ -453,16 +523,16 @@ func runBumpMulti(cmd *cobra.Command, overlayRoot string, args []string) error {
 			// The new ebuild is untracked; delete it before the rollback so it
 			// does not linger in a directory rollback already walked.
 			_ = os.Remove(result.NewFile)
-			return rollback(prepStep, fmt.Errorf("prepare %s: %w", pkg, err))
+			return rollback(prepStep, pkg, []string{result.NewFile}, fmt.Errorf("prepare %s: %w", pkg, err))
 		}
 		progress.step(prepStep, stepDone)
 		if bumpVerifyCompile {
 			verifyStep := "verify-compile: " + pkg
 			progress.step(verifyStep, stepRunning)
 			progress.detail("verify-compile: " + filepath.Base(result.NewFile))
-			if err := verifyCompileEbuild(result.NewFile, cliSeamsFromCmd(cmd).runnerOr(test.NewCmdRunner()), pcfg); err != nil {
+			if err := verifyCompileEbuild(result.NewFile, seams.runnerOr(test.NewCmdRunner()), pcfg); err != nil {
 				_ = os.Remove(result.NewFile)
-				return rollback(verifyStep, fmt.Errorf("verify-compile %s: %w", pkg, err))
+				return rollback(verifyStep, pkg, []string{result.NewFile}, fmt.Errorf("verify-compile %s: %w", pkg, err))
 			}
 			progress.step(verifyStep, stepDone)
 		}
@@ -483,9 +553,14 @@ func runBumpMulti(cmd *cobra.Command, overlayRoot string, args []string) error {
 	}
 
 	progress.step("commit", stepRunning)
-	hash, err := repo.CommitWithDirs(finalMsg, pkgs...)
+	var newFiles []string
+	for _, r := range results {
+		newFiles = append(newFiles, r.NewFile)
+	}
+	hash, err := seams.commitPkgDirsOr(repo, finalMsg, pkgs)
 	if err != nil {
-		return rollback("commit", fmt.Errorf("commit: %w", err))
+		return rollback("commit", strings.Join(pkgs, " "), newFiles,
+			fmt.Errorf("commit: %w", err))
 	}
 	progress.step("commit", stepDone)
 	log.Debug("committed %s: %s", hash[:7], finalMsg)

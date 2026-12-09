@@ -285,6 +285,18 @@ With `--verify-compile` the new ebuild additionally goes through the local
 compile phases before the commit; a compile failure removes the new ebuild
 and aborts the bump (multi-package bumps roll back).
 
+On any failure the worktree is rolled back and you are then asked whether
+to hand the failure to the [pi](https://pi.dev) coding agent to fix it;
+the agent opens interactively in the overlay root with a prompt describing
+the failing step, the cause, the new ebuild, the changes larry had made
+before the rollback, and — from a per-run session log under
+`<cache-dir>/logs/bump-*.log` — the grepped error lines and the log tail
+(larry's log output is mirrored into that log; subprocess stdout/stderr
+still streams to the terminal). On a terminal the offer is a `y/N` prompt;
+`--fix-with-pi` skips the prompt and launches the agent immediately, and
+is what enables the session log on non-terminal runs. Non-terminal
+sessions never prompt.
+
 Version-pinned `${FILESDIR}` references (`${P}`/`${PV}`/`${PF}`/`${PVR}`) are
 carried over automatically: when the bumped ebuild references a file that
 does not resolve, the matching old-version file under `files/` is copied to
@@ -299,6 +311,7 @@ bump reports the carry-over. Unversioned filenames avoid the issue entirely.
 | `--version` | | Specific version to bump to |
 | `-r, --revision` | `false` | Bump revision (PVR) instead of version |
 | `--verify-compile` | `false` | After prepare, run the local compile phases (`clean fetch unpack compile`) on the new ebuild; aborts the bump on failure. Expensive — opt in |
+| `--fix-with-pi` | `false` | On failure, launch the pi coding agent to fix it without asking (a terminal session prompts otherwise) |
 | `--dry-run` | `false` | Show what would be done |
 | `--overlay` | `$LARRY_OVERLAY` | Overlay root path |
 | `-h, --help` | | Help for bump |
@@ -320,6 +333,9 @@ larry bump dev-python/requests --dry-run
 
 # Bump and verify the new ebuild compiles before committing
 larry bump dev-python/requests --verify-compile
+
+# Bump; hand any failure to the pi agent without asking
+larry bump dev-python/requests --fix-with-pi
 ```
 
 ### Output
