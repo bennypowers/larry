@@ -285,6 +285,12 @@ With `--verify-compile` the new ebuild additionally goes through the local
 compile phases before the commit; a compile failure removes the new ebuild
 and aborts the bump (multi-package bumps roll back).
 
+Version-pinned `${FILESDIR}` references (`${P}`/`${PV}`/`${PF}`/`${PVR}`) are
+carried over automatically: when the bumped ebuild references a file that
+does not resolve, the matching old-version file under `files/` is copied to
+the new name (the old copy stays so retained ebuilds keep working), and the
+bump reports the carry-over. Unversioned filenames avoid the issue entirely.
+
 ### Flags
 
 | Flag | Default | Description |

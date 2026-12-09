@@ -10,8 +10,9 @@ import (
 )
 
 // filesdirVersionVars are variables that re-evaluate on every version bump.
-// They must not appear in ${FILESDIR} references: files under files/ are not
-// renamed or carried over by bumps, so the reference stops resolving.
+// A bump carries the old-version files/ entry over to the new name when one
+// exists (see bump.carryFilesdirPins); references with no old-version match
+// stop resolving, and unversioned filenames avoid the issue entirely.
 var filesdirVersionVars = []string{"${P}", "${PV}", "${PF}", "${PVR}"}
 
 // FilesdirPin describes a ${FILESDIR} reference whose path contains a
@@ -97,7 +98,7 @@ func CheckFilesdirPins(ebuildPath, raw string) []FilesdirWarning {
 		if _, err := os.Stat(filepath.Join(filesDir, name)); err != nil {
 			w.Missing = true
 			w.Message = fmt.Sprintf(
-				"files/%s does not exist — version bumps do not carry files/ entries over; copy it from the previous version or use an unversioned filename (line %d)",
+				"files/%s does not exist — the bump had no old-version files/ entry to carry over; add it or use an unversioned filename (line %d)",
 				name, pin.Line)
 		} else {
 			w.Message = fmt.Sprintf(

@@ -131,14 +131,65 @@ func Bump(cfg BumpConfig) (*BumpResult, error) {
 	}
 	result.NewFile = newFileName
 
-	// Version-pinned ${FILESDIR} references re-evaluate to the new version,
-	// but files/ entries are not carried over by bumps — surface those that
-	// no longer resolve (plus the fragile pattern itself).
+	// Version-pinned ${FILESDIR} references re-evaluate to the new version.
+	// Carry the old-version files over so the new ebuild resolves, then warn
+	// about anything still missing (plus the fragile pattern itself).
+	result.Warnings = append(result.Warnings, carryFilesdirPins(latest.Path, content, newFileName, newContent)...)
 	for _, w := range ebuild.CheckFilesdirPins(newFileName, newContent) {
 		result.Warnings = append(result.Warnings, w.Message)
 	}
 
 	return result, nil
+}
+
+// carryFilesdirPins copies version-pinned files/ entries so a bumped ebuild
+// keeps resolving them: for every ${FILESDIR} reference in the new ebuild
+// whose version variables expand to a missing file, the same reference
+// expanded with the old ebuild's variables is copied under the new name.
+// The old copy stays — retained ebuilds keep resolving their own pins.
+// Missing references with nothing to carry are left for CheckFilesdirPins
+// to warn about. Detection goes through the one files/ pin scanner
+// (ebuild.FindFilesdirVersionPins); no second parser.
+func carryFilesdirPins(oldPath string, oldContent []byte, newPath, newContent string) []string {
+	pins := ebuild.FindFilesdirVersionPins(newContent)
+	if len(pins) == 0 {
+		return nil
+	}
+	oldPe, err := atom.ParseEbuildPath(oldPath)
+	if err != nil {
+		return nil
+	}
+	newPe, err := atom.ParseEbuildPath(newPath)
+	if err != nil {
+		return nil
+	}
+	oldVars := ebuild.BuildVariableMap(string(oldContent), oldPe)
+	newVars := ebuild.BuildVariableMap(newContent, newPe)
+	filesDir := filepath.Join(filepath.Dir(newPath), "files")
+
+	var notes []string
+	for _, pin := range pins {
+		newName := ebuild.ExpandVariables(pin.Ref, newVars)
+		if newName == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(filesDir, newName)); err == nil {
+			continue // already resolves
+		}
+		oldName := ebuild.ExpandVariables(pin.Ref, oldVars)
+		if oldName == "" || oldName == newName {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(filesDir, oldName))
+		if err != nil {
+			continue // nothing to carry; CheckFilesdirPins warns about the miss
+		}
+		if err := os.WriteFile(filepath.Join(filesDir, newName), data, 0o644); err != nil {
+			continue
+		}
+		notes = append(notes, fmt.Sprintf("carried files/%s over as files/%s", oldName, newName))
+	}
+	return notes
 }
 
 func revisionBump(latest *atom.ParsedEbuild, content []byte) (*BumpResult, error) {

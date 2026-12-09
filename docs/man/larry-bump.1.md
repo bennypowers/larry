@@ -25,6 +25,11 @@ With **--verify-compile** the new ebuild additionally goes through the
 local compile phases before the commit; a compile failure removes the new
 ebuild and aborts the bump (multi-package bumps roll back).
 
+Version-pinned **${FILESDIR}** references are carried over automatically:
+a missing file is copied from its old-version name under **files/** to the
+new name (the old copy stays for retained ebuilds), and the carry-over is
+reported. Unversioned filenames avoid the issue entirely.
+
 ## FLAGS
 
 **-p, --prereleases**

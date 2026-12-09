@@ -408,10 +408,7 @@ PATCHES=( "${FILESDIR}/${P}-fix.patch" )
 	if err := os.WriteFile(filepath.Join(pkgDir, "my-pkg-1.0.0.ebuild"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// The old-version patch exists; the bumped reference will not.
-	if err := os.WriteFile(filepath.Join(filesDir, "my-pkg-1.0.0-fix.patch"), []byte("p"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// No old-version patch exists: nothing to carry, the miss must warn.
 
 	result, err := Bump(BumpConfig{Dir: pkgDir, Mode: BumpModeVersion, Version: "2.0.0"})
 	if err != nil {
@@ -423,6 +420,53 @@ PATCHES=( "${FILESDIR}/${P}-fix.patch" )
 	w := result.Warnings[0]
 	if !strings.Contains(w, "my-pkg-2.0.0-fix.patch") || !strings.Contains(w, "does not exist") {
 		t.Errorf("warning = %q, want it to report my-pkg-2.0.0-fix.patch missing", w)
+	}
+}
+
+// A version-pinned ${FILESDIR} reference whose old-version file exists is
+// carried over automatically: the patch is copied under the new name (the
+// old copy stays so retained ebuilds keep working) and the bump reports it.
+func TestBump_VersionBump_CarriesVersionedFilesdirPin(t *testing.T) {
+	pkgDir := filepath.Join(t.TempDir(), "my-pkg")
+	filesDir := filepath.Join(pkgDir, "files")
+	if err := os.MkdirAll(filesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := `EAPI=8
+PV=1.0.0
+PATCHES=( "${FILESDIR}/${P}-fix.patch" )
+`
+	if err := os.WriteFile(filepath.Join(pkgDir, "my-pkg-1.0.0.ebuild"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filesDir, "my-pkg-1.0.0-fix.patch"), []byte("p"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := Bump(BumpConfig{Dir: pkgDir, Mode: BumpModeVersion, Version: "2.0.0"})
+	if err != nil {
+		t.Fatalf("Bump: %v", err)
+	}
+
+	// The new-version patch now exists with the old content.
+	data, err := os.ReadFile(filepath.Join(filesDir, "my-pkg-2.0.0-fix.patch"))
+	if err != nil {
+		t.Fatalf("carry-over copy missing: %v", err)
+	}
+	if string(data) != "p" {
+		t.Errorf("carry-over copy = %q, want %q", data, "p")
+	}
+	// The old copy stays: a retained 1.0.0 ebuild still resolves it.
+	if _, err := os.Stat(filepath.Join(filesDir, "my-pkg-1.0.0-fix.patch")); err != nil {
+		t.Errorf("old patch moved instead of copied: %v", err)
+	}
+
+	joined := strings.Join(result.Warnings, "\n")
+	if !strings.Contains(joined, "carried files/my-pkg-1.0.0-fix.patch over as files/my-pkg-2.0.0-fix.patch") {
+		t.Errorf("warnings = %v, want a carry-over note", result.Warnings)
+	}
+	if strings.Contains(joined, "does not exist") {
+		t.Errorf("warnings = %v, want no missing-file warning after the carry-over", result.Warnings)
 	}
 }
 
