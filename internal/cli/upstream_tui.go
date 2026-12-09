@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"bennypowers.dev/larry/internal/atom"
+	"bennypowers.dev/larry/internal/ebuild"
 	"bennypowers.dev/larry/internal/upstream"
 	"bennypowers.dev/larry/internal/version"
 
@@ -90,6 +91,10 @@ type UpstreamActions struct {
 	Prepare   ActionFunc
 	Test      TestActionFunc
 	BumpMulti BumpMultiFunc
+	// BumpVerify is the bump variant that compiles the new ebuild
+	// (--verify-compile). Non-nil enables the patched-package prompt: bumping
+	// a package with patches in files/ asks whether to verify the compile.
+	BumpVerify ActionFunc
 }
 
 func (a UpstreamActions) forKind(kind ActionKind) ActionFunc {
@@ -361,6 +366,12 @@ type UpstreamModel struct {
 	// refreshErr is a background-refresh failure. Unlike err it never ends
 	// the session: the previous results stay on screen.
 	refreshErr error
+
+	// verifyPrompt is set when the bump confirmation asks about
+	// --verify-compile because the target package has patches in files/.
+	// Confirming (y/enter) runs the BumpVerify action; n opts out and runs
+	// the plain bump; esc cancels.
+	verifyPrompt bool
 
 	// actionQueue holds actions requested while another runs. They execute
 	// one at a time, in order, each through the confirmation flow.
@@ -701,6 +712,7 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case modeConfirm:
 				m.mode = modeBrowse
 				m.actionTargetPkg = ""
+				m.verifyPrompt = false
 				return m, nil
 			case modeRunning:
 				if m.actionCancel != nil {
@@ -767,6 +779,11 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			case 'n':
 				if m.mode == modeConfirm {
+					if m.verifyPrompt {
+						// Opt out of the compile check: bump anyway, plain.
+						m.verifyPrompt = false
+						return m, m.startAction()
+					}
 					m.mode = modeBrowse
 					m.actionTargetPkg = ""
 					return m, nil
@@ -809,6 +826,10 @@ func (m *UpstreamModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							m.mode = modeTestOptions
 						} else {
 							m.pending = kind
+							// A single-package bump of a package with patches in
+							// files/ offers the compile check at the prompt.
+							m.verifyPrompt = kind == ActionBump && len(m.selection) == 0 &&
+								m.actions.BumpVerify != nil && m.pkgHasPatches(m.selectedPackage())
 							m.mode = modeConfirm
 						}
 					}
@@ -1098,6 +1119,13 @@ func (m *UpstreamModel) startAction() tea.Cmd {
 	if m.pending != ActionTest {
 		fn = m.actions.forKind(m.pending)
 	}
+	// Confirmed at the patched-package prompt: run the compile-check bump.
+	// The n (opt-out) and esc paths clear the flag before reaching here.
+	verify := m.verifyPrompt
+	m.verifyPrompt = false
+	if verify && m.pending == ActionBump && m.actions.BumpVerify != nil {
+		fn = m.actions.BumpVerify
+	}
 	// A non-empty multi-select turns a bump into a combined run: every
 	// selected package is bumped, prepared, and committed together. Decide
 	// before the availability guard: a multi-bump needs no single Bump func.
@@ -1163,6 +1191,8 @@ func (m *UpstreamModel) dequeueNext() {
 	m.actionTargetPkg = q.pkg
 	m.selectedPkg = q.pkg
 	m.restoreSelection()
+	m.verifyPrompt = q.kind == ActionBump &&
+		m.actions.BumpVerify != nil && m.pkgHasPatches(q.pkg)
 	m.mode = modeConfirm
 }
 
@@ -1902,6 +1932,33 @@ func (m *UpstreamModel) overlayEbuilds(pkg string) []*atom.ParsedEbuild {
 	return ebuilds
 }
 
+// pkgHasPatches reports whether any ebuild in the package references a patch:
+// a PATCHES assignment, an epatch/eapply argument, or a *.patch/*.diff file
+// under files/. Detection goes through the one patch-reference detector
+// (internal/ebuild.DetectPatchRefs).
+func (m *UpstreamModel) pkgHasPatches(pkg string) bool {
+	for _, eb := range m.overlayEbuilds(pkg) {
+		content, err := os.ReadFile(eb.Path)
+		if err != nil {
+			continue
+		}
+		filesDir := filepath.Join(filepath.Dir(eb.Path), "files")
+		if refs, _ := ebuild.DetectPatchRefs(string(content), filesDir); len(refs) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyPromptPkg is the package the active verify-compile prompt targets:
+// a queued action pins its package, otherwise the cursor's row.
+func (m *UpstreamModel) verifyPromptPkg() string {
+	if m.actionTargetPkg != "" {
+		return m.actionTargetPkg
+	}
+	return m.selectedPackage()
+}
+
 // prunableCount is how many ebuilds x would remove: every non-live ebuild
 // except the newest.
 func (m *UpstreamModel) prunableCount(ebuilds []*atom.ParsedEbuild) int {
@@ -2288,6 +2345,10 @@ func (m *UpstreamModel) resultsView() string {
 				text = fmt.Sprintf("Run bump for %d selected packages (one combined commit)? (y/N)", n)
 			}
 		}
+		if m.verifyPrompt {
+			text = fmt.Sprintf("Package %s has patches — run bump with --verify-compile? (Y/n)",
+				m.verifyPromptPkg())
+		}
 		b.WriteString(m.theme.ErrorStyle().Render(text))
 		b.WriteString("\n")
 	}
@@ -2327,7 +2388,11 @@ func (m *UpstreamModel) footer() string {
 			"x: prune older  A: autoprune  s: sort  ?: help  q: quit"
 	}
 	if m.mode == modeConfirm {
-		short = "y: confirm  n/esc: cancel"
+		if m.verifyPrompt {
+			short = "y: bump + verify  n: bump without  esc: cancel"
+		} else {
+			short = "y: confirm  n/esc: cancel"
+		}
 	}
 	if m.visual {
 		short = fmt.Sprintf("VISUAL %d selected — j/k: extend  v: exit  b: bump all  esc: cancel  │ %s",

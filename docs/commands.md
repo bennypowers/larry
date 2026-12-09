@@ -50,7 +50,7 @@ Overlay, cache, jobs, colour, and remote flags are the global flags below.
 
 | Key | Action |
 |-----|--------|
-| `b` | Bump the package (`larry bump`), with a bump/prepare/commit checklist |
+| `b` | Bump the package (`larry bump`), with a bump/prepare/commit checklist; packages with patches in `files/` offer `--verify-compile` at the prompt |
 | `p` | Prepare the package (`larry prepare`), with a live step checklist |
 | `t` | Choose test mode/phases/USE, then run `larry test` |
 | `R` | Re-run the upstream check |
@@ -68,6 +68,11 @@ Mutating actions ask for confirmation. Their stdout and stderr stream into the
 view; a successful action refreshes the table automatically. While an action
 runs, `b`/`p`/`t` queue further actions for the cursor's package; the footer
 shows how many are waiting.
+
+Bumping a package whose ebuilds have patches (a `PATCHES` assignment,
+`epatch`/`eapply` arguments, or `*.patch`/`*.diff` files under `files/`) asks
+whether to run with `--verify-compile`: `y` bumps and compiles the new
+ebuild, `n` bumps without the compile check, `esc` cancels.
 
 `b` with a non-empty selection bumps every selected package in one combined
 commit. Before committing, a dialog shows the suggested message: `enter`

@@ -336,3 +336,24 @@ func TestUpstreamStaysPlainInTTY(t *testing.T) {
 		t.Errorf("upstream emitted a TUI fallback warning: %q", stderr)
 	}
 }
+
+// The verify-compile bump action passes --verify-compile to the child.
+func TestBuildUpstreamActionsBumpVerifyArgs(t *testing.T) {
+	stubExecutable(t, "#!/bin/sh\necho \"$@\"\n")
+	actions := buildUpstreamActions("/tmp/overlay", false)
+	if actions.BumpVerify == nil {
+		t.Fatal("BumpVerify action not wired")
+	}
+	var lines []string
+	if err := actions.BumpVerify(context.Background(), "dev-util/foo", func(line string) {
+		lines = append(lines, line)
+	}, nil); err != nil {
+		t.Fatalf("BumpVerify: %v", err)
+	}
+	got := strings.Join(lines, " ")
+	for _, want := range []string{"bump", "--verify-compile", "dev-util/foo", "--overlay /tmp/overlay"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("child args = %q, want %q", got, want)
+		}
+	}
+}

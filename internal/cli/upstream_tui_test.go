@@ -1634,3 +1634,142 @@ func TestUpstreamModel_EscCancelWhileRunningDropsQueue(t *testing.T) {
 		t.Errorf("queue survived the cancel:\n%s", m.View())
 	}
 }
+
+// patchedOverlay writes a temp overlay whose dev-util/alpha references a
+// patch under files/.
+func patchedOverlay(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	pkgDir := filepath.Join(dir, "dev-util", "alpha")
+	if err := os.MkdirAll(filepath.Join(pkgDir, "files"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eb := "EAPI=8\nPATCHES=( \"${FILESDIR}/fix.patch\" )\n"
+	if err := os.WriteFile(filepath.Join(pkgDir, "alpha-1.0.0.ebuild"), []byte(eb), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "files", "fix.patch"), []byte("--- a\n+++ b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// A package with patches in files/ offers --verify-compile at the confirm
+// prompt; y runs the verify variant, not the plain bump.
+func TestUpstreamModel_PatchedBumpOffersVerifyCompile(t *testing.T) {
+	var bumped, verified string
+	m := actionModel(t, UpstreamActions{
+		Bump: func(_ context.Context, pkg string, _ func(string), _ func(ActionProgress)) error {
+			bumped = pkg
+			return nil
+		},
+		BumpVerify: func(_ context.Context, pkg string, _ func(string), _ func(ActionProgress)) error {
+			verified = pkg
+			return nil
+		},
+	})
+	m.overlay = patchedOverlay(t)
+
+	key(t, m, 'b')
+	view := m.View()
+	if !strings.Contains(view, "verify-compile") {
+		t.Fatalf("confirm prompt missing the verify-compile offer:\n%s", view)
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	drainCmd(t, m, cmd)
+	if verified != "dev-util/alpha" {
+		t.Errorf("verify bump ran for %q, want dev-util/alpha", verified)
+	}
+	if bumped != "" {
+		t.Errorf("plain bump also ran: %q", bumped)
+	}
+}
+
+// n at the verify prompt opts out: the bump still runs, without the compile
+// check.
+func TestUpstreamModel_PatchedBumpNOptsOutOfVerify(t *testing.T) {
+	var bumped, verified string
+	m := actionModel(t, UpstreamActions{
+		Bump: func(_ context.Context, pkg string, _ func(string), _ func(ActionProgress)) error {
+			bumped = pkg
+			return nil
+		},
+		BumpVerify: func(_ context.Context, pkg string, _ func(string), _ func(ActionProgress)) error {
+			verified = pkg
+			return nil
+		},
+	})
+	m.overlay = patchedOverlay(t)
+
+	key(t, m, 'b')
+	if !strings.Contains(m.View(), "verify-compile") {
+		t.Fatalf("confirm prompt missing the verify-compile offer:\n%s", m.View())
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	drainCmd(t, m, cmd)
+	if bumped != "dev-util/alpha" {
+		t.Errorf("opt-out bump ran for %q, want dev-util/alpha", bumped)
+	}
+	if verified != "" {
+		t.Errorf("verify bump ran despite opting out: %q", verified)
+	}
+}
+
+// esc at the verify prompt cancels the bump entirely.
+func TestUpstreamModel_PatchedBumpEscCancels(t *testing.T) {
+	var bumped, verified string
+	m := actionModel(t, UpstreamActions{
+		Bump: func(_ context.Context, pkg string, _ func(string), _ func(ActionProgress)) error {
+			bumped = pkg
+			return nil
+		},
+		BumpVerify: func(_ context.Context, pkg string, _ func(string), _ func(ActionProgress)) error {
+			verified = pkg
+			return nil
+		},
+	})
+	m.overlay = patchedOverlay(t)
+
+	key(t, m, 'b')
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if bumped != "" || verified != "" {
+		t.Errorf("esc ran an action: bump=%q verify=%q", bumped, verified)
+	}
+	if strings.Contains(m.View(), "verify-compile") {
+		t.Errorf("esc left the confirm prompt up:\n%s", m.View())
+	}
+}
+
+// A package without patches keeps the plain confirm prompt, even when the
+// verify variant is wired.
+func TestUpstreamModel_UnpatchedBumpKeepsPlainConfirm(t *testing.T) {
+	var bumped, verified string
+	m := actionModel(t, UpstreamActions{
+		Bump: func(_ context.Context, pkg string, _ func(string), _ func(ActionProgress)) error {
+			bumped = pkg
+			return nil
+		},
+		BumpVerify: func(_ context.Context, pkg string, _ func(string), _ func(ActionProgress)) error {
+			verified = pkg
+			return nil
+		},
+	})
+	m.overlay = t.TempDir()
+
+	key(t, m, 'b')
+	view := m.View()
+	if strings.Contains(view, "verify-compile") {
+		t.Errorf("unpatched package got the verify prompt:\n%s", view)
+	}
+	if !strings.Contains(view, "Run bump") {
+		t.Errorf("plain confirm prompt missing:\n%s", view)
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	drainCmd(t, m, cmd)
+	if bumped != "dev-util/alpha" {
+		t.Errorf("bump ran for %q, want dev-util/alpha", bumped)
+	}
+	if verified != "" {
+		t.Errorf("verify bump ran for an unpatched package: %q", verified)
+	}
+}

@@ -53,6 +53,10 @@ a dialog shows the suggested commit message — edit it inline, in $EDITOR
 (ctrl-e), or accept it (enter). Esc clears the selection; a failed
 multi-bump rolls back the packages that already succeeded.
 
+Bumping a package whose ebuilds have patches in files/ asks whether to run
+the compile check: y bumps and compiles the new ebuild (bump's
+verify-compile option), n bumps without it, Esc cancels.
+
 Mutating actions ask for confirmation. Their output streams into the view,
 and a successful action refreshes the table. Actions run the larry binary as
 a child, so behaviour matches the standalone commands.
@@ -284,10 +288,11 @@ func buildUpstreamActions(overlay string, dryRun bool) cli.UpstreamActions {
 		}, stdin)
 	}
 	return cli.UpstreamActions{
-		Bump:      run("bump", true),
-		Prepare:   run("prepare", true),
-		Test:      testAction,
-		BumpMulti: bumpMulti,
+		Bump:       run("bump", true),
+		BumpVerify: run("bump", true, "--verify-compile"),
+		Prepare:    run("prepare", true),
+		Test:       testAction,
+		BumpMulti:  bumpMulti,
 	}
 }
 

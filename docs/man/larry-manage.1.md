@@ -47,7 +47,11 @@ Requires a terminal; use **larry-upstream**(1) for piped or scripted use.
 ## KEYS
 
 **b**
-: Bump the selected package (`larry bump`), with a bump/prepare/commit checklist.
+: Bump the selected package (`larry bump`), with a bump/prepare/commit
+  checklist. A package whose ebuilds have patches (PATCHES, epatch/eapply,
+  or `*.patch`/`*.diff` under **files/**) is asked whether to run with
+  `--verify-compile`: **y** bumps and compiles, **n** bumps without the
+  compile check, **esc** cancels.
 
 **p**
 : Prepare the selected package (`larry prepare`), with a live step checklist.
@@ -86,7 +90,8 @@ the view. A successful action refreshes the table; a failure stays visible.
 Actions execute the larry binary as a child, so flags, logging, and exit
 codes match the standalone commands.
 
-The bump action shows checkpoints for bump, prepare, and commit. The prepare
+The bump action shows checkpoints for bump, prepare, and commit (plus
+verify-compile when the patched-package prompt confirmed it). The prepare
 action appends pipeline steps as they start. The test action opens a prompt:
 **c** compile, **m** merge, **d** default, **p** custom phases, **u** USE
 flags, **tab** next field, **enter** run; the choice is remembered.
